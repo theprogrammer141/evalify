@@ -5,10 +5,7 @@ import {
   attemptErrorResponse,
   invalidRequestResponse,
 } from "@/lib/attempts/http";
-import {
-  finalizeCandidateAttempt,
-  getCandidateAttemptForExamination,
-} from "@/lib/attempts/service";
+import { finalizeCandidateAttemptForExamination } from "@/lib/attempts/service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -21,21 +18,16 @@ export async function POST(_request: Request, { params }: RouteContext) {
   if (!z.uuid().safeParse(id).success) return invalidRequestResponse();
 
   try {
-    const attempt = await getCandidateAttemptForExamination(
-      authorization.user.id,
-      id,
-    );
+    const attempt = await finalizeCandidateAttemptForExamination({
+      candidateId: authorization.user.id,
+      examinationId: id,
+      receivedAt,
+    });
     if (!attempt) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
     return NextResponse.json(
-      {
-        attempt: await finalizeCandidateAttempt({
-          candidateId: authorization.user.id,
-          attemptId: attempt.id,
-          receivedAt,
-        }),
-      },
+      { attempt },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

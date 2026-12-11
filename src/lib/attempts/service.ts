@@ -11,7 +11,7 @@ import { db } from "@/lib/db";
 import {
   attemptAnswers,
   attempts,
-  enrollments,
+  examinationEnrollments,
   examinationQuestions,
   examinations,
   questions,
@@ -34,7 +34,7 @@ import type {
 } from "@/lib/attempts/types";
 import {
   getAnswerRevisionDecision,
-  getFinalizedAttemptStatus,
+  resolveAttemptFinalization,
 } from "@/lib/attempts/state";
 
 export class AttemptServiceError extends Error {
@@ -149,27 +149,36 @@ async function finalizeAttemptInTransaction(
     | { kind: "deadline"; receivedAt?: Date }
     | { kind: "submission"; receivedAt: Date },
 ): Promise<typeof attempts.$inferSelect> {
-  if (attempt.status !== "IN_PROGRESS") return attempt;
-
-  const finalizedStatus = getFinalizedAttemptStatus(
+  const finalizedStatus = resolveAttemptFinalization(
+    attempt.status,
     attempt.expiresAt,
     now,
     request,
   );
   if (!finalizedStatus) return attempt;
 
+  const finalizedAt =
+    request.kind === "submission" && finalizedStatus === "SUBMITTED"
+      ? request.receivedAt
+      : now;
+
   const [finalized] = await transaction
     .update(attempts)
     .set({
       status: finalizedStatus,
-      finalizedAt: now,
+      finalizedAt,
     })
     .where(
       request.kind === "submission"
-        ? and(
-            eq(attempts.id, attempt.id),
-            eq(attempts.status, "IN_PROGRESS"),
-          )
+        ? attempt.status === "EXPIRED"
+          ? and(
+              eq(attempts.id, attempt.id),
+              eq(attempts.status, "EXPIRED"),
+            )
+          : and(
+              eq(attempts.id, attempt.id),
+              eq(attempts.status, "IN_PROGRESS"),
+            )
         : and(
             eq(attempts.id, attempt.id),
             eq(attempts.status, "IN_PROGRESS"),
@@ -250,10 +259,10 @@ export async function listCandidateExaminations(candidateId: string) {
       attemptId: attempts.id,
       attemptStatus: attempts.status,
     })
-    .from(enrollments)
+    .from(examinationEnrollments)
     .innerJoin(
       examinations,
-      eq(enrollments.examinationId, examinations.id),
+      eq(examinationEnrollments.examinationId, examinations.id),
     )
     .leftJoin(
       attempts,
@@ -262,12 +271,7 @@ export async function listCandidateExaminations(candidateId: string) {
         eq(attempts.candidateId, candidateId),
       ),
     )
-    .where(
-      and(
-        eq(enrollments.candidateId, candidateId),
-        eq(enrollments.status, "ENROLLED"),
-      ),
-    )
+    .where(eq(examinationEnrollments.candidateId, candidateId))
     .orderBy(asc(examinations.opensAt));
 
   return {
@@ -334,13 +338,12 @@ export async function startCandidateAttempt(
     }
 
     const [enrollment] = await transaction
-      .select({ id: enrollments.id })
-      .from(enrollments)
+      .select({ id: examinationEnrollments.id })
+      .from(examinationEnrollments)
       .where(
         and(
-          eq(enrollments.examinationId, examinationId),
-          eq(enrollments.candidateId, candidateId),
-          eq(enrollments.status, "ENROLLED"),
+          eq(examinationEnrollments.examinationId, examinationId),
+          eq(examinationEnrollments.candidateId, candidateId),
         ),
       )
       .limit(1);
@@ -664,6 +667,41 @@ export async function finalizeCandidateAttempt(input: {
       .for("update")
       .limit(1);
     if (!attempt) throw new AttemptServiceError("not_found", 404);
+
+    const now = await getDatabaseNow(transaction, input.candidateId);
+    const currentAttempt = await finalizeAttemptInTransaction(
+      transaction,
+      attempt,
+      now,
+      { kind: "submission", receivedAt: input.receivedAt },
+    );
+
+    return toCandidateAttempt(
+      currentAttempt,
+      await getAnswers(transaction, currentAttempt.id),
+      now,
+    );
+  });
+}
+
+export async function finalizeCandidateAttemptForExamination(input: {
+  candidateId: string;
+  examinationId: string;
+  receivedAt: Date;
+}): Promise<CandidateAttempt | null> {
+  return db.transaction(async (transaction) => {
+    const [attempt] = await transaction
+      .select()
+      .from(attempts)
+      .where(
+        and(
+          eq(attempts.examinationId, input.examinationId),
+          eq(attempts.candidateId, input.candidateId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!attempt) return null;
 
     const now = await getDatabaseNow(transaction, input.candidateId);
     const currentAttempt = await finalizeAttemptInTransaction(

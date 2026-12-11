@@ -236,10 +236,6 @@ export async function createPhase5Fixture(): Promise<Phase5Fixture> {
           isUpcoming
         ) {
           await transaction`
-            INSERT INTO enrollments (examination_id, candidate_id, status)
-            VALUES (${examinationId}, ${candidateId}, 'ENROLLED')
-          `;
-          await transaction`
             INSERT INTO examination_enrollments (examination_id, candidate_id)
             VALUES (${examinationId}, ${candidateId})
           `;

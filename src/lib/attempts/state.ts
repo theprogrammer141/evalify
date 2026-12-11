@@ -19,6 +19,23 @@ export function getFinalizedAttemptStatus(
     : null;
 }
 
+export function resolveAttemptFinalization(
+  currentStatus: "IN_PROGRESS" | "SUBMITTED" | "EXPIRED",
+  expiresAt: Date,
+  now: Date,
+  request: FinalizationRequest,
+): "SUBMITTED" | "EXPIRED" | null {
+  if (currentStatus === "SUBMITTED") return null;
+  if (currentStatus === "EXPIRED") {
+    if (request.kind === "submission" && request.receivedAt < expiresAt) {
+      return "SUBMITTED";
+    }
+    return null;
+  }
+
+  return getFinalizedAttemptStatus(expiresAt, now, request);
+}
+
 export function getAnswerRevisionDecision(input: {
   storedRevision: number;
   incomingRevision: number;

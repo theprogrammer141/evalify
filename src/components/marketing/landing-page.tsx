@@ -1,7 +1,9 @@
+import { cacheLife } from "next/cache";
 import Image from "next/image";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ReportVerificationForm } from "@/components/examinations/report-verification-form";
+import { LandingPageRuntime } from "@/components/marketing/landing-page-runtime";
 
 /* eslint-disable @next/next/no-css-tags -- The design system is served as public assets for its runtime modules. */
 const navigation = [
@@ -232,8 +234,14 @@ function ReportsVisual() {
   );
 }
 
-export function LandingPage() {
-  const year = new Date().getFullYear();
+async function getCopyrightYear() {
+  "use cache";
+  cacheLife("days");
+  return new Date().getFullYear();
+}
+
+export async function LandingPage() {
+  const year = await getCopyrightYear();
 
   return (
     <>
@@ -514,9 +522,7 @@ export function LandingPage() {
           </div>
         </footer>
       </div>
-      <script defer type="module" src="/assets/system.js" />
-      <script defer type="module" src="/assets/motion/motion.js" />
-      <script defer type="module" src="/assets/layout/layout.js" />
+      <LandingPageRuntime />
     </>
   );
 }

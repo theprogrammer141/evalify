@@ -8,8 +8,8 @@ import {
 } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
+  attempts,
   examinationEnrollments,
-  examinationAttempts,
   examinationQuestions,
   examinations,
   questions,
@@ -722,12 +722,12 @@ export async function removeCandidateEnrollment(
       return { status: "completed" as const };
 
     const [existingAttempt] = await transaction
-      .select({ id: examinationAttempts.id })
-      .from(examinationAttempts)
+      .select({ id: attempts.id })
+      .from(attempts)
       .where(
         and(
-          eq(examinationAttempts.examinationId, examinationId),
-          eq(examinationAttempts.candidateId, candidateId),
+          eq(attempts.examinationId, examinationId),
+          eq(attempts.candidateId, candidateId),
         ),
       )
       .limit(1);
@@ -753,61 +753,6 @@ export async function removeCandidateEnrollment(
       .returning({ id: examinationEnrollments.id });
 
     return removed ? { status: "removed" as const } : { status: "not_found" as const };
-  });
-}
-
-export async function listCandidateExaminations(candidateId: string) {
-  const records = await db
-    .select({
-      examination: examinations,
-      enrolledAt: examinationEnrollments.enrolledAt,
-    })
-    .from(examinationEnrollments)
-    .innerJoin(
-      examinations,
-      eq(examinationEnrollments.examinationId, examinations.id),
-    )
-    .where(
-      and(
-        eq(examinationEnrollments.candidateId, candidateId),
-        eq(examinations.status, "PUBLISHED"),
-      ),
-    )
-    .orderBy(asc(examinations.opensAt));
-
-  if (records.length === 0) return [];
-
-  const ids = records.map((record) => record.examination.id);
-  const assignedQuestions = await db
-    .select({
-      examinationId: examinationQuestions.examinationId,
-      id: examinationQuestions.id,
-    })
-    .from(examinationQuestions)
-    .where(inArray(examinationQuestions.examinationId, ids));
-  const now = new Date();
-
-  return records.map(({ examination, enrolledAt }) => {
-    const examQuestions = assignedQuestions.filter(
-      (question) => question.examinationId === examination.id,
-    );
-    return {
-      id: examination.id,
-      title: examination.title,
-      instructions: examination.instructions,
-      startsAt: examination.opensAt,
-      endsAt: examination.closesAt,
-      durationMinutes: examination.durationMinutes,
-      publishedAt: examination.publishedAt,
-      enrolledAt,
-      availability: publishedAvailability(
-        examination.opensAt,
-        examination.closesAt,
-        now,
-      ),
-      questionCount: examQuestions.length,
-      totalMarks: examination.totalMarks,
-    };
   });
 }
 

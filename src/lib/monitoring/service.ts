@@ -4,26 +4,22 @@ import {
   desc,
   eq,
   inArray,
-  lte,
+  sql,
 } from "drizzle-orm";
-import { randomInt } from "node:crypto";
 import { db } from "@/lib/db";
 import {
   announcementReads,
-  examinationAttemptAnswers,
-  attemptQuestions,
+  attemptAnswers,
+  attempts,
   examinationAnnouncements,
-  examinationAttempts,
   examinationEnrollments,
-  examinationQuestions,
   examinations,
-  questions,
   monitoringEvents,
   users,
 } from "@/lib/db/schema";
+import { attemptSnapshotSchema } from "@/lib/attempts/validation";
 import type {
   AnnouncementInput,
-  AttemptAnswerInput,
   MonitoringEventInput,
 } from "@/lib/monitoring/validation";
 import {
@@ -49,51 +45,6 @@ async function findAccessibleExamination(
   return examination ?? null;
 }
 
-function shuffle<T>(values: T[]) {
-  const shuffled = [...values];
-  for (let index = shuffled.length - 1; index > 0; index -= 1) {
-    const swapIndex = randomInt(index + 1);
-    [shuffled[index], shuffled[swapIndex]] = [
-      shuffled[swapIndex],
-      shuffled[index],
-    ];
-  }
-  return shuffled;
-}
-
-function getAnswerKey(
-  question: Pick<typeof questions.$inferSelect, "type" | "markingRules">,
-) {
-  if (
-    question.type === "SINGLE_CHOICE" &&
-    typeof question.markingRules.correctOptionId === "string"
-  ) {
-    return [question.markingRules.correctOptionId];
-  }
-  if (
-    question.type === "MULTIPLE_SELECT" &&
-    Array.isArray(question.markingRules.correctOptionIds)
-  ) {
-    return question.markingRules.correctOptionIds.filter(
-      (id): id is string => typeof id === "string",
-    );
-  }
-  return [];
-}
-
-async function finalizeExpiredAttempts(examinationId: string, now = new Date()) {
-  await db
-    .update(examinationAttempts)
-    .set({ status: "EXPIRED", finalizedAt: now })
-    .where(
-      and(
-        eq(examinationAttempts.examinationId, examinationId),
-        eq(examinationAttempts.status, "IN_PROGRESS"),
-        lte(examinationAttempts.expiresAt, now),
-      ),
-    );
-}
-
 export async function getMonitoringDashboard(
   examinationId: string,
   authorization: Authorization,
@@ -104,9 +55,16 @@ export async function getMonitoringDashboard(
   );
   if (!examination) return null;
 
-  const now = new Date();
-  await finalizeExpiredAttempts(examinationId, now);
-  const [enrollments, attempts, events, announcements] = await Promise.all([
+  const [clock] = await db
+    .select({
+      now: sql<Date>`clock_timestamp()`.mapWith(examinations.opensAt),
+    })
+    .from(examinations)
+    .where(eq(examinations.id, examinationId))
+    .limit(1);
+  const now = clock?.now ?? new Date();
+
+  const [enrollments, examAttempts, events, announcements] = await Promise.all([
     db
       .select({
         candidateId: examinationEnrollments.candidateId,
@@ -118,8 +76,8 @@ export async function getMonitoringDashboard(
       .orderBy(asc(users.email)),
     db
       .select()
-      .from(examinationAttempts)
-      .where(eq(examinationAttempts.examinationId, examinationId)),
+      .from(attempts)
+      .where(eq(attempts.examinationId, examinationId)),
     db
       .select({
         id: monitoringEvents.id,
@@ -134,31 +92,23 @@ export async function getMonitoringDashboard(
       .orderBy(desc(monitoringEvents.recordedAt)),
     queryExaminerAnnouncements(examinationId),
   ]);
-  const attemptIds = attempts.map((attempt) => attempt.id);
-  const [questions, answers] =
+
+  const attemptIds = examAttempts.map((attempt) => attempt.id);
+  const answers =
     attemptIds.length > 0
-      ? await Promise.all([
-          db
-            .select({
-              attemptId: attemptQuestions.attemptId,
-              id: attemptQuestions.id,
-            })
-            .from(attemptQuestions)
-            .where(inArray(attemptQuestions.attemptId, attemptIds)),
-          db
-            .select({
-              attemptId: examinationAttemptAnswers.attemptId,
-              questionId: examinationAttemptAnswers.questionId,
-              response: examinationAttemptAnswers.response,
-              markedForReview: examinationAttemptAnswers.markedForReview,
-              updatedAt: examinationAttemptAnswers.updatedAt,
-            })
-            .from(examinationAttemptAnswers)
-            .where(inArray(examinationAttemptAnswers.attemptId, attemptIds)),
-        ])
-      : [[], []];
+      ? await db
+          .select({
+            attemptId: attemptAnswers.attemptId,
+            questionId: attemptAnswers.snapshotQuestionId,
+            answer: attemptAnswers.answer,
+            markedForReview: attemptAnswers.markedForReview,
+          })
+          .from(attemptAnswers)
+          .where(inArray(attemptAnswers.attemptId, attemptIds))
+      : [];
+
   const attemptByCandidate = new Map(
-    attempts.map((attempt) => [attempt.candidateId, attempt]),
+    examAttempts.map((attempt) => [attempt.candidateId, attempt]),
   );
 
   const candidates = enrollments.map(({ candidateId, email }) => {
@@ -179,28 +129,35 @@ export async function getMonitoringDashboard(
       };
     }
 
-    const attemptQuestionsForCandidate = questions.filter(
-      (question) => question.attemptId === attempt.id,
-    );
+    const parsedSnapshot = attemptSnapshotSchema.safeParse(attempt.snapshot);
+    const questionIds = parsedSnapshot.success
+      ? parsedSnapshot.data.questions.map((question) => question.id)
+      : [];
     const answersForCandidate = answers.filter(
       (answer) => answer.attemptId === attempt.id,
     );
-    const progress = getQuestionProgress(
-      attemptQuestionsForCandidate.map((question) => question.id),
-      answersForCandidate,
-    );
+    const progress = getQuestionProgress(questionIds, answersForCandidate);
+
+    const effectiveStatus =
+      attempt.status === "IN_PROGRESS" && attempt.expiresAt <= now
+        ? ("EXPIRED" as const)
+        : attempt.status;
 
     return {
       candidateId,
       email,
       attemptId: attempt.id,
-      status: attempt.status,
+      status: effectiveStatus,
       startedAt: attempt.startedAt,
       expiresAt: attempt.expiresAt,
-      submittedAt: attempt.submittedAt,
+      submittedAt:
+        effectiveStatus === "SUBMITTED" ? attempt.finalizedAt : null,
       remainingSeconds:
-        attempt.status === "IN_PROGRESS"
-          ? Math.max(0, Math.floor((attempt.expiresAt.getTime() - now.getTime()) / 1000))
+        effectiveStatus === "IN_PROGRESS"
+          ? Math.max(
+              0,
+              Math.floor((attempt.expiresAt.getTime() - now.getTime()) / 1000),
+            )
           : null,
       ...progress,
     };
@@ -241,323 +198,6 @@ export async function listAdminMonitorableExaminations() {
     .orderBy(desc(examinations.updatedAt), asc(examinations.title));
 }
 
-export async function startCandidateAttempt(
-  candidateId: string,
-  examinationId: string,
-) {
-  return db.transaction(async (transaction) => {
-    const [examination] = await transaction
-      .select()
-      .from(examinations)
-      .where(
-        and(
-          eq(examinations.id, examinationId),
-          eq(examinations.status, "PUBLISHED"),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!examination) return { status: "not_found" as const };
-
-    const [enrollment] = await transaction
-      .select({ id: examinationEnrollments.id })
-      .from(examinationEnrollments)
-      .where(
-        and(
-          eq(examinationEnrollments.examinationId, examinationId),
-          eq(examinationEnrollments.candidateId, candidateId),
-        ),
-      )
-      .limit(1);
-    if (!enrollment) return { status: "not_found" as const };
-
-    const now = new Date();
-    const [existing] = await transaction
-      .select()
-      .from(examinationAttempts)
-      .where(
-        and(
-          eq(examinationAttempts.examinationId, examinationId),
-          eq(examinationAttempts.candidateId, candidateId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (existing) {
-      if (existing.status === "IN_PROGRESS" && existing.expiresAt <= now) {
-        const [expired] = await transaction
-          .update(examinationAttempts)
-          .set({ status: "EXPIRED", finalizedAt: now })
-          .where(eq(examinationAttempts.id, existing.id))
-          .returning();
-        return { status: "existing" as const, attempt: expired };
-      }
-      return { status: "existing" as const, attempt: existing };
-    }
-
-    if (
-      examination.opensAt > now ||
-      examination.closesAt <= now
-    ) {
-      return { status: "unavailable" as const };
-    }
-
-    const sourceQuestions = await transaction
-      .select({
-        id: examinationQuestions.id,
-        position: examinationQuestions.position,
-        marks: examinationQuestions.marks,
-        prompt: questions.prompt,
-        type: questions.type,
-        options: questions.options,
-        markingRules: questions.markingRules,
-      })
-      .from(examinationQuestions)
-      .innerJoin(
-        questions,
-        eq(examinationQuestions.questionId, questions.id),
-      )
-      .where(eq(examinationQuestions.examinationId, examinationId))
-      .orderBy(asc(examinationQuestions.position));
-    if (sourceQuestions.length === 0)
-      return { status: "unavailable" as const };
-
-    const expiresAt = new Date(
-      Math.min(
-        now.getTime() + examination.durationMinutes * 60_000,
-        examination.closesAt.getTime(),
-      ),
-    );
-    const orderedQuestions = examination.randomizeQuestions
-      ? shuffle(sourceQuestions)
-      : sourceQuestions;
-    const [attempt] = await transaction
-      .insert(examinationAttempts)
-      .values({
-        examinationId,
-        candidateId,
-        status: "IN_PROGRESS",
-        startedAt: now,
-        expiresAt,
-      })
-      .returning();
-    await transaction.insert(attemptQuestions).values(
-      orderedQuestions.map((question, index) => ({
-        attemptId: attempt.id,
-        sourceAssignmentId: question.id,
-        position: index + 1,
-        prompt: question.prompt,
-        type: question.type,
-        marks: question.marks,
-        options: examination.randomizeOptions
-          ? shuffle(question.options)
-          : question.options,
-        answerKey: getAnswerKey(question),
-      })),
-    );
-
-    return { status: "started" as const, attempt };
-  });
-}
-
-export async function getCandidateAttempt(
-  candidateId: string,
-  examinationId: string,
-) {
-  const [enrollment] = await db
-    .select({ id: examinationEnrollments.id })
-    .from(examinationEnrollments)
-    .innerJoin(
-      examinations,
-      eq(examinationEnrollments.examinationId, examinations.id),
-    )
-    .where(
-      and(
-        eq(examinationEnrollments.candidateId, candidateId),
-        eq(examinationEnrollments.examinationId, examinationId),
-        eq(examinations.status, "PUBLISHED"),
-      ),
-    )
-    .limit(1);
-  if (!enrollment) return null;
-
-  await finalizeExpiredAttempts(examinationId);
-  const [attempt] = await db
-    .select()
-    .from(examinationAttempts)
-    .where(
-      and(
-        eq(examinationAttempts.examinationId, examinationId),
-        eq(examinationAttempts.candidateId, candidateId),
-      ),
-    )
-    .limit(1);
-  if (!attempt) return null;
-
-  const questions = await db
-    .select({
-      id: attemptQuestions.id,
-      position: attemptQuestions.position,
-      prompt: attemptQuestions.prompt,
-      type: attemptQuestions.type,
-      marks: attemptQuestions.marks,
-      options: attemptQuestions.options,
-    })
-    .from(attemptQuestions)
-    .where(eq(attemptQuestions.attemptId, attempt.id))
-    .orderBy(asc(attemptQuestions.position));
-  const answers = await db
-    .select({
-      questionId: examinationAttemptAnswers.questionId,
-      response: examinationAttemptAnswers.response,
-      markedForReview: examinationAttemptAnswers.markedForReview,
-      updatedAt: examinationAttemptAnswers.updatedAt,
-    })
-    .from(examinationAttemptAnswers)
-    .where(eq(examinationAttemptAnswers.attemptId, attempt.id));
-  const answerByQuestion = new Map(
-    answers.map((answer) => [answer.questionId, answer]),
-  );
-  const now = new Date();
-
-  return {
-    id: attempt.id,
-    status: attempt.status,
-    startedAt: attempt.startedAt,
-    expiresAt: attempt.expiresAt,
-    submittedAt: attempt.submittedAt,
-    serverTime: now,
-    remainingSeconds:
-      attempt.status === "IN_PROGRESS"
-        ? Math.max(0, Math.floor((attempt.expiresAt.getTime() - now.getTime()) / 1000))
-        : 0,
-    questions: questions.map((question) => ({
-      ...question,
-      answer: answerByQuestion.get(question.id) ?? null,
-    })),
-  };
-}
-
-export async function saveCandidateAnswer(
-  candidateId: string,
-  examinationId: string,
-  questionId: string,
-  input: AttemptAnswerInput,
-) {
-  return db.transaction(async (transaction) => {
-    const [attempt] = await transaction
-      .select()
-      .from(examinationAttempts)
-      .where(
-        and(
-          eq(examinationAttempts.examinationId, examinationId),
-          eq(examinationAttempts.candidateId, candidateId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!attempt) return { status: "not_found" as const };
-    if (attempt.status !== "IN_PROGRESS")
-      return { status: "finalized" as const };
-    const now = new Date();
-    if (attempt.expiresAt <= now) {
-      await transaction
-        .update(examinationAttempts)
-        .set({ status: "EXPIRED", finalizedAt: now })
-        .where(eq(examinationAttempts.id, attempt.id));
-      return { status: "expired" as const };
-    }
-
-    const [question] = await transaction
-      .select()
-      .from(attemptQuestions)
-      .where(
-        and(
-          eq(attemptQuestions.id, questionId),
-          eq(attemptQuestions.attemptId, attempt.id),
-        ),
-      )
-      .limit(1);
-    if (!question) return { status: "not_found" as const };
-
-    const response = input.response;
-    if (
-      (question.type === "WRITTEN_RESPONSE" && response.type !== "text") ||
-      (question.type !== "WRITTEN_RESPONSE" && response.type !== "options")
-    ) {
-      return { status: "invalid_answer" as const };
-    }
-    if (
-      response.type === "options" &&
-      (new Set(response.optionIds).size !== response.optionIds.length ||
-        (question.type === "SINGLE_CHOICE" &&
-          response.optionIds.length > 1) ||
-        response.optionIds.some(
-          (id) => !question.options.some((option) => option.id === id),
-        ))
-    ) {
-      return { status: "invalid_answer" as const };
-    }
-
-    await transaction
-      .insert(examinationAttemptAnswers)
-      .values({
-        attemptId: attempt.id,
-        questionId: question.id,
-        response,
-        markedForReview: input.markedForReview,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: examinationAttemptAnswers.questionId,
-        set: {
-          response,
-          markedForReview: input.markedForReview,
-          updatedAt: now,
-        },
-      });
-
-    return { status: "saved" as const, savedAt: now };
-  });
-}
-
-export async function submitCandidateAttempt(
-  candidateId: string,
-  examinationId: string,
-) {
-  return db.transaction(async (transaction) => {
-    const [attempt] = await transaction
-      .select()
-      .from(examinationAttempts)
-      .where(
-        and(
-          eq(examinationAttempts.examinationId, examinationId),
-          eq(examinationAttempts.candidateId, candidateId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!attempt) return { status: "not_found" as const };
-    if (attempt.status !== "IN_PROGRESS")
-      return { status: "finalized" as const, attempt };
-    const now = new Date();
-    if (attempt.expiresAt <= now) {
-      const [expired] = await transaction
-        .update(examinationAttempts)
-        .set({ status: "EXPIRED", finalizedAt: now })
-        .where(eq(examinationAttempts.id, attempt.id))
-        .returning();
-      return { status: "expired" as const, attempt: expired };
-    }
-    const [submitted] = await transaction
-      .update(examinationAttempts)
-      .set({ status: "SUBMITTED", submittedAt: now, finalizedAt: now })
-      .where(eq(examinationAttempts.id, attempt.id))
-      .returning();
-    return { status: "submitted" as const, attempt: submitted };
-  });
-}
-
 export async function recordCandidateMonitoringEvent(
   candidateId: string,
   examinationId: string,
@@ -566,11 +206,11 @@ export async function recordCandidateMonitoringEvent(
   return db.transaction(async (transaction) => {
     const [attempt] = await transaction
       .select()
-      .from(examinationAttempts)
+      .from(attempts)
       .where(
         and(
-          eq(examinationAttempts.examinationId, examinationId),
-          eq(examinationAttempts.candidateId, candidateId),
+          eq(attempts.examinationId, examinationId),
+          eq(attempts.candidateId, candidateId),
         ),
       )
       .for("update")
@@ -579,12 +219,16 @@ export async function recordCandidateMonitoringEvent(
     if (attempt.status !== "IN_PROGRESS")
       return { status: "finalized" as const };
 
-    const now = new Date();
+    const [clock] = await transaction
+      .select({
+        now: sql<Date>`clock_timestamp()`.mapWith(examinations.opensAt),
+      })
+      .from(attempts)
+      .where(eq(attempts.id, attempt.id))
+      .limit(1);
+    const now = clock?.now ?? new Date();
+
     if (attempt.expiresAt <= now) {
-      await transaction
-        .update(examinationAttempts)
-        .set({ status: "EXPIRED", finalizedAt: now })
-        .where(eq(examinationAttempts.id, attempt.id));
       return { status: "expired" as const };
     }
 

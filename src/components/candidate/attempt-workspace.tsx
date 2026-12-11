@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bell,
   Check,
   Clock3,
   Flag,
@@ -43,6 +44,17 @@ function getConnectivitySnapshot() {
 }
 
 type SyncState = "saved" | "pending" | "saving" | "failed";
+type BrowserMonitoringSignal =
+  | "CONNECTION_INTERRUPTION"
+  | "CONNECTION_RESTORED"
+  | "SAVE_FAILURE"
+  | "BROWSER_HIDDEN";
+type CandidateAnnouncement = {
+  id: string;
+  body: string;
+  publishedAt: string;
+  viewedAt: string | null;
+};
 type WorkspacePreferences = {
   density: "comfortable" | "compact";
   textSize: "standard" | "large";
@@ -142,6 +154,16 @@ export function AttemptWorkspace({
   const [reconnecting, setReconnecting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [announcements, setAnnouncements] = useState<CandidateAnnouncement[]>(
+    [],
+  );
+  const confirmedReadAnnouncementsRef = useRef(new Map<string, string>());
+  const announcementLoadSeqRef = useRef(0);
+  const pendingOfflineEventRef = useRef(false);
+  const offlineEventInFlightRef = useRef<Promise<boolean> | null>(null);
+  const offlineReplayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   const questions = attempt.questions;
   const currentQuestion = questions[currentIndex];
@@ -164,7 +186,88 @@ export function AttemptWorkspace({
     (state) => state.sync === "failed",
   );
   const isActive = attempt.status === "IN_PROGRESS";
+  const isActiveRef = useRef(isActive);
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
   const isLowTime = remainingMs > 0 && remainingMs <= 5 * 60_000;
+  const unreadAnnouncementCount = announcements.filter(
+    (announcement) => announcement.viewedAt === null,
+  ).length;
+
+  const reportMonitoringEvent = useCallback(
+    async (type: BrowserMonitoringSignal, context: string) => {
+      if (!isActiveRef.current) return false;
+      try {
+        const response = await fetch(
+          `/api/v1/candidate/examinations/${attempt.examinationId}/events`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type, context }),
+            keepalive: true,
+          },
+        );
+        return response.ok;
+      } catch {
+        return false;
+      }
+    },
+    [attempt.examinationId],
+  );
+
+  const loadAnnouncements = useCallback(async () => {
+    if (!navigator.onLine) return;
+    const requestSeq = ++announcementLoadSeqRef.current;
+    try {
+      const response = await fetch(
+        `/api/v1/candidate/examinations/${attempt.examinationId}/announcements`,
+        { cache: "no-store" },
+      );
+      if (!response.ok || requestSeq !== announcementLoadSeqRef.current) return;
+      const result = (await response.json()) as {
+        announcements: CandidateAnnouncement[];
+      };
+      if (requestSeq !== announcementLoadSeqRef.current) return;
+      setAnnouncements(
+        result.announcements.map((item) => {
+          if (item.viewedAt !== null) {
+            confirmedReadAnnouncementsRef.current.set(item.id, item.viewedAt);
+            return item;
+          }
+          const confirmedViewedAt =
+            confirmedReadAnnouncementsRef.current.get(item.id);
+          return confirmedViewedAt
+            ? { ...item, viewedAt: confirmedViewedAt }
+            : item;
+        }),
+      );
+    } catch {
+      // Non-blocking: announcement polling retries automatically.
+    }
+  }, [attempt.examinationId]);
+
+  const markAnnouncementRead = useCallback(
+    async (announcementId: string) => {
+      try {
+        const response = await fetch(
+          `/api/v1/candidate/examinations/${attempt.examinationId}/announcements/${announcementId}/read`,
+          { method: "POST" },
+        );
+        if (!response.ok) return;
+        const viewedAt = new Date().toISOString();
+        confirmedReadAnnouncementsRef.current.set(announcementId, viewedAt);
+        setAnnouncements((current) =>
+          current.map((item) =>
+            item.id === announcementId ? { ...item, viewedAt } : item,
+          ),
+        );
+      } catch {
+        // Non-blocking: candidate can retry acknowledging the announcement.
+      }
+    },
+    [attempt.examinationId],
+  );
 
   const replaceProgress = useCallback((next: ProgressMap) => {
     progressRef.current = next;
@@ -336,6 +439,10 @@ export function AttemptWorkspace({
             [questionId]: { ...latest, sync: "failed" },
           });
         }
+        void reportMonitoringEvent(
+          "SAVE_FAILURE",
+          "An answer save request was not accepted by the server.",
+        );
         if (navigator.onLine && retryCountRef.current === 0) {
           retryCountRef.current = 1;
           retryTimerRef.current = setTimeout(() => {
@@ -346,7 +453,7 @@ export function AttemptWorkspace({
         return false;
       }
     },
-    [attempt.id, isActive, replaceProgress],
+    [attempt.id, isActive, replaceProgress, reportMonitoringEvent],
   );
 
   const reconcile = useCallback(async () => {
@@ -488,20 +595,160 @@ export function AttemptWorkspace({
   );
 
   useEffect(() => {
+    if (!isActive && offlineReplayTimerRef.current) {
+      clearTimeout(offlineReplayTimerRef.current);
+      offlineReplayTimerRef.current = null;
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    let offlineReplayAttempt = 0;
+
+    function clearOfflineReplayTimer() {
+      if (offlineReplayTimerRef.current) {
+        clearTimeout(offlineReplayTimerRef.current);
+        offlineReplayTimerRef.current = null;
+      }
+    }
+
+    function sendOfflineInterruption(context: string): Promise<boolean> {
+      if (!isActiveRef.current) {
+        pendingOfflineEventRef.current = false;
+        clearOfflineReplayTimer();
+        return Promise.resolve(true);
+      }
+      if (offlineEventInFlightRef.current) {
+        return offlineEventInFlightRef.current;
+      }
+      const request = reportMonitoringEvent("CONNECTION_INTERRUPTION", context)
+        .then((recorded) => {
+          if (recorded) {
+            pendingOfflineEventRef.current = false;
+            offlineReplayAttempt = 0;
+            clearOfflineReplayTimer();
+          }
+          return recorded;
+        })
+        .finally(() => {
+          if (offlineEventInFlightRef.current === request) {
+            offlineEventInFlightRef.current = null;
+          }
+        });
+      offlineEventInFlightRef.current = request;
+      return request;
+    }
+
+    function scheduleOfflineReplay() {
+      if (
+        !pendingOfflineEventRef.current ||
+        !isActiveRef.current ||
+        !navigator.onLine ||
+        offlineReplayTimerRef.current
+      ) {
+        return;
+      }
+      const delayMs = Math.min(2000 * 2 ** offlineReplayAttempt, 15_000);
+      offlineReplayAttempt += 1;
+      offlineReplayTimerRef.current = setTimeout(() => {
+        offlineReplayTimerRef.current = null;
+        void flushPendingOfflineEvent();
+      }, delayMs);
+    }
+
+    async function flushPendingOfflineEvent(): Promise<boolean> {
+      if (!pendingOfflineEventRef.current || !isActiveRef.current) {
+        clearOfflineReplayTimer();
+        return true;
+      }
+      clearOfflineReplayTimer();
+
+      if (offlineEventInFlightRef.current) {
+        const settled = await offlineEventInFlightRef.current;
+        if (settled || !pendingOfflineEventRef.current) {
+          return true;
+        }
+      }
+
+      if (!navigator.onLine || !isActiveRef.current) {
+        return false;
+      }
+
+      const recorded = await sendOfflineInterruption(
+        "The browser reported an offline event before reconnecting.",
+      );
+      if (!recorded) {
+        scheduleOfflineReplay();
+      }
+      return recorded;
+    }
+
+    function onOffline() {
+      if (!isActiveRef.current) return;
+      pendingOfflineEventRef.current = true;
+      offlineReplayAttempt = 0;
+      clearOfflineReplayTimer();
+      void sendOfflineInterruption(
+        "The browser reported an offline event.",
+      ).then((recorded) => {
+        if (!recorded && pendingOfflineEventRef.current && navigator.onLine) {
+          void flushPendingOfflineEvent();
+        }
+      });
+    }
     function onOnline() {
       retryCountRef.current = 0;
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       setReconnecting(true);
+      offlineReplayAttempt = 0;
+      void (async () => {
+        if (pendingOfflineEventRef.current) {
+          await flushPendingOfflineEvent();
+        }
+        await reportMonitoringEvent(
+          "CONNECTION_RESTORED",
+          "The browser reported an online event.",
+        );
+      })();
+      void loadAnnouncements();
       void reconcileRef.current().finally(() => setReconnecting(false));
     }
+    function onVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        void reportMonitoringEvent(
+          "BROWSER_HIDDEN",
+          "The browser tab reported that it was hidden.",
+        );
+      }
+    }
+    window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const timers = timersRef.current;
     return () => {
+      window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       for (const timer of timers.values()) clearTimeout(timer);
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      clearOfflineReplayTimer();
     };
-  }, []);
+  }, [loadAnnouncements, reportMonitoringEvent]);
+
+  useEffect(() => {
+    const initial = window.setTimeout(() => {
+      void loadAnnouncements();
+    }, 0);
+    if (!isActive) {
+      return () => window.clearTimeout(initial);
+    }
+    const interval = window.setInterval(() => {
+      void loadAnnouncements();
+    }, 15_000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+    };
+  }, [isActive, loadAnnouncements]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -729,6 +976,63 @@ export function AttemptWorkspace({
               "Unconfirmed local changes are not guaranteed to survive a refresh or device failure. Your deadline continues while disconnected."}
           </p>
         </div>
+      )}
+
+      {announcements.length > 0 && (
+        <section
+          aria-label="Examiner announcements"
+          className="mb-6 rounded-xl border border-border bg-background px-5 py-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bell aria-hidden="true" className="size-4 text-primary" />
+              <h2 className="text-sm font-semibold">Examiner announcements</h2>
+            </div>
+            {unreadAnnouncementCount > 0 && (
+              <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                {unreadAnnouncementCount} unread
+              </span>
+            )}
+          </div>
+          <ul className="mt-3 space-y-3">
+            {announcements.map((announcement) => (
+              <li
+                className="flex flex-col gap-2 rounded-lg border border-border/80 bg-surface-muted/40 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
+                key={announcement.id}
+              >
+                <div className="min-w-0">
+                  <p className="whitespace-pre-wrap text-sm leading-6">
+                    {announcement.body}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {new Intl.DateTimeFormat("en", {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                      timeZone: "UTC",
+                    }).format(new Date(announcement.publishedAt))}{" "}
+                    UTC
+                  </p>
+                </div>
+                {announcement.viewedAt ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <Check aria-hidden="true" className="size-3.5" />
+                    Read
+                  </span>
+                ) : (
+                  <Button
+                    className="shrink-0"
+                    onClick={() => void markAnnouncementRead(announcement.id)}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Mark as read
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {attempt.instructions && (
