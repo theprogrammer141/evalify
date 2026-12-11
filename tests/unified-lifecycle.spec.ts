@@ -232,6 +232,9 @@ test("unified lifecycle: enrollment -> delivery -> monitoring -> grading -> repo
       `/api/v1/examiner/examinations/${examinationId}/enrollments/${candidateId}`,
     );
     expect(removeEnrollmentRes.status()).toBe(409);
+    expect(await removeEnrollmentRes.json()).toEqual({
+      error: "candidate_attempt_exists",
+    });
 
     // 6. Candidate submits; attempt flows into evaluations, finalization, publication, and reports
     const submitRes = await candidateApi.post(

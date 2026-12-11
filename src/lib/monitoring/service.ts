@@ -4,7 +4,6 @@ import {
   desc,
   eq,
   inArray,
-  lte,
   sql,
 } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -46,19 +45,6 @@ async function findAccessibleExamination(
   return examination ?? null;
 }
 
-async function finalizeExpiredAttempts(examinationId: string, now: Date) {
-  await db
-    .update(attempts)
-    .set({ status: "EXPIRED", finalizedAt: now })
-    .where(
-      and(
-        eq(attempts.examinationId, examinationId),
-        eq(attempts.status, "IN_PROGRESS"),
-        lte(attempts.expiresAt, now),
-      ),
-    );
-}
-
 export async function getMonitoringDashboard(
   examinationId: string,
   authorization: Authorization,
@@ -77,8 +63,6 @@ export async function getMonitoringDashboard(
     .where(eq(examinations.id, examinationId))
     .limit(1);
   const now = clock?.now ?? new Date();
-
-  await finalizeExpiredAttempts(examinationId, now);
 
   const [enrollments, examAttempts, events, announcements] = await Promise.all([
     db
@@ -154,16 +138,22 @@ export async function getMonitoringDashboard(
     );
     const progress = getQuestionProgress(questionIds, answersForCandidate);
 
+    const effectiveStatus =
+      attempt.status === "IN_PROGRESS" && attempt.expiresAt <= now
+        ? ("EXPIRED" as const)
+        : attempt.status;
+
     return {
       candidateId,
       email,
       attemptId: attempt.id,
-      status: attempt.status,
+      status: effectiveStatus,
       startedAt: attempt.startedAt,
       expiresAt: attempt.expiresAt,
-      submittedAt: attempt.status === "SUBMITTED" ? attempt.finalizedAt : null,
+      submittedAt:
+        effectiveStatus === "SUBMITTED" ? attempt.finalizedAt : null,
       remainingSeconds:
-        attempt.status === "IN_PROGRESS"
+        effectiveStatus === "IN_PROGRESS"
           ? Math.max(
               0,
               Math.floor((attempt.expiresAt.getTime() - now.getTime()) / 1000),
@@ -239,10 +229,6 @@ export async function recordCandidateMonitoringEvent(
     const now = clock?.now ?? new Date();
 
     if (attempt.expiresAt <= now) {
-      await transaction
-        .update(attempts)
-        .set({ status: "EXPIRED", finalizedAt: now })
-        .where(eq(attempts.id, attempt.id));
       return { status: "expired" as const };
     }
 

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   getAnswerRevisionDecision,
   getFinalizedAttemptStatus,
+  resolveAttemptFinalization,
 } from "@/lib/attempts/state";
 
 const start = new Date("2026-01-01T10:00:00.000Z");
@@ -34,6 +35,26 @@ test("manual submission and deadline expiry converge on the deadline", () => {
   assert.equal(
     getFinalizedAttemptStatus(deadline, deadline, { kind: "deadline" }),
     "EXPIRED",
+  );
+  assert.equal(
+    resolveAttemptFinalization("EXPIRED", deadline, new Date(deadline.getTime() + 500), {
+      kind: "submission",
+      receivedAt: new Date(deadline.getTime() - 1),
+    }),
+    "SUBMITTED",
+  );
+  assert.equal(
+    resolveAttemptFinalization("EXPIRED", deadline, new Date(deadline.getTime() + 500), {
+      kind: "submission",
+      receivedAt: deadline,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAttemptFinalization("SUBMITTED", deadline, new Date(deadline.getTime() + 500), {
+      kind: "deadline",
+    }),
+    null,
   );
 });
 

@@ -157,7 +157,13 @@ export function AttemptWorkspace({
   const [announcements, setAnnouncements] = useState<CandidateAnnouncement[]>(
     [],
   );
+  const confirmedReadAnnouncementsRef = useRef(new Map<string, string>());
+  const announcementLoadSeqRef = useRef(0);
   const pendingOfflineEventRef = useRef(false);
+  const offlineEventInFlightRef = useRef<Promise<boolean> | null>(null);
+  const offlineReplayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   const questions = attempt.questions;
   const currentQuestion = questions[currentIndex];
@@ -212,16 +218,30 @@ export function AttemptWorkspace({
 
   const loadAnnouncements = useCallback(async () => {
     if (!navigator.onLine) return;
+    const requestSeq = ++announcementLoadSeqRef.current;
     try {
       const response = await fetch(
         `/api/v1/candidate/examinations/${attempt.examinationId}/announcements`,
         { cache: "no-store" },
       );
-      if (!response.ok) return;
+      if (!response.ok || requestSeq !== announcementLoadSeqRef.current) return;
       const result = (await response.json()) as {
         announcements: CandidateAnnouncement[];
       };
-      setAnnouncements(result.announcements);
+      if (requestSeq !== announcementLoadSeqRef.current) return;
+      setAnnouncements(
+        result.announcements.map((item) => {
+          if (item.viewedAt !== null) {
+            confirmedReadAnnouncementsRef.current.set(item.id, item.viewedAt);
+            return item;
+          }
+          const confirmedViewedAt =
+            confirmedReadAnnouncementsRef.current.get(item.id);
+          return confirmedViewedAt
+            ? { ...item, viewedAt: confirmedViewedAt }
+            : item;
+        }),
+      );
     } catch {
       // Non-blocking: announcement polling retries automatically.
     }
@@ -236,6 +256,7 @@ export function AttemptWorkspace({
         );
         if (!response.ok) return;
         const viewedAt = new Date().toISOString();
+        confirmedReadAnnouncementsRef.current.set(announcementId, viewedAt);
         setAnnouncements((current) =>
           current.map((item) =>
             item.id === announcementId ? { ...item, viewedAt } : item,
@@ -574,25 +595,114 @@ export function AttemptWorkspace({
   );
 
   useEffect(() => {
+    if (!isActive && offlineReplayTimerRef.current) {
+      clearTimeout(offlineReplayTimerRef.current);
+      offlineReplayTimerRef.current = null;
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    let offlineReplayAttempt = 0;
+
+    function clearOfflineReplayTimer() {
+      if (offlineReplayTimerRef.current) {
+        clearTimeout(offlineReplayTimerRef.current);
+        offlineReplayTimerRef.current = null;
+      }
+    }
+
+    function sendOfflineInterruption(context: string): Promise<boolean> {
+      if (!isActiveRef.current) {
+        pendingOfflineEventRef.current = false;
+        clearOfflineReplayTimer();
+        return Promise.resolve(true);
+      }
+      if (offlineEventInFlightRef.current) {
+        return offlineEventInFlightRef.current;
+      }
+      const request = reportMonitoringEvent("CONNECTION_INTERRUPTION", context)
+        .then((recorded) => {
+          if (recorded) {
+            pendingOfflineEventRef.current = false;
+            offlineReplayAttempt = 0;
+            clearOfflineReplayTimer();
+          }
+          return recorded;
+        })
+        .finally(() => {
+          if (offlineEventInFlightRef.current === request) {
+            offlineEventInFlightRef.current = null;
+          }
+        });
+      offlineEventInFlightRef.current = request;
+      return request;
+    }
+
+    function scheduleOfflineReplay() {
+      if (
+        !pendingOfflineEventRef.current ||
+        !isActiveRef.current ||
+        !navigator.onLine ||
+        offlineReplayTimerRef.current
+      ) {
+        return;
+      }
+      const delayMs = Math.min(2000 * 2 ** offlineReplayAttempt, 15_000);
+      offlineReplayAttempt += 1;
+      offlineReplayTimerRef.current = setTimeout(() => {
+        offlineReplayTimerRef.current = null;
+        void flushPendingOfflineEvent();
+      }, delayMs);
+    }
+
+    async function flushPendingOfflineEvent(): Promise<boolean> {
+      if (!pendingOfflineEventRef.current || !isActiveRef.current) {
+        clearOfflineReplayTimer();
+        return true;
+      }
+      clearOfflineReplayTimer();
+
+      if (offlineEventInFlightRef.current) {
+        const settled = await offlineEventInFlightRef.current;
+        if (settled || !pendingOfflineEventRef.current) {
+          return true;
+        }
+      }
+
+      if (!navigator.onLine || !isActiveRef.current) {
+        return false;
+      }
+
+      const recorded = await sendOfflineInterruption(
+        "The browser reported an offline event before reconnecting.",
+      );
+      if (!recorded) {
+        scheduleOfflineReplay();
+      }
+      return recorded;
+    }
+
     function onOffline() {
-      void reportMonitoringEvent(
-        "CONNECTION_INTERRUPTION",
+      if (!isActiveRef.current) return;
+      pendingOfflineEventRef.current = true;
+      offlineReplayAttempt = 0;
+      clearOfflineReplayTimer();
+      void sendOfflineInterruption(
         "The browser reported an offline event.",
       ).then((recorded) => {
-        if (!recorded) pendingOfflineEventRef.current = true;
+        if (!recorded && pendingOfflineEventRef.current && navigator.onLine) {
+          void flushPendingOfflineEvent();
+        }
       });
     }
     function onOnline() {
       retryCountRef.current = 0;
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       setReconnecting(true);
+      offlineReplayAttempt = 0;
       void (async () => {
         if (pendingOfflineEventRef.current) {
-          pendingOfflineEventRef.current = false;
-          await reportMonitoringEvent(
-            "CONNECTION_INTERRUPTION",
-            "The browser reported an offline event before reconnecting.",
-          );
+          await flushPendingOfflineEvent();
         }
         await reportMonitoringEvent(
           "CONNECTION_RESTORED",
@@ -620,6 +730,7 @@ export function AttemptWorkspace({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       for (const timer of timers.values()) clearTimeout(timer);
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      clearOfflineReplayTimer();
     };
   }, [loadAnnouncements, reportMonitoringEvent]);
 
