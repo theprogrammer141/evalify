@@ -36,6 +36,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       data-buttons="tonal"
       data-ground="sand"
       data-motion="live"
+      suppressHydrationWarning
       className={cn(
         "h-full",
         "antialiased",
@@ -44,7 +45,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         "font-sans",
       )}
     >
-      <body className="min-h-full flex flex-col">
+      <body className="min-h-full flex flex-col" suppressHydrationWarning>
         <Script id="landing-motion-entry" strategy="beforeInteractive">
           {`if (window.location.pathname === "/") {
   document.documentElement.classList.add("m-enter");
