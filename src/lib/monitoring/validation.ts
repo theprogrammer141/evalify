@@ -14,22 +14,7 @@ export const monitoringEventInputSchema = z.object({
   context: z.string().trim().min(1).max(500),
 });
 
-export const attemptAnswerInputSchema = z.object({
-  response: z.discriminatedUnion("type", [
-    z.object({
-      type: z.literal("options"),
-      optionIds: z.array(z.string().uuid()).max(10),
-    }),
-    z.object({
-      type: z.literal("text"),
-      text: z.string().max(8000),
-    }),
-  ]),
-  markedForReview: z.boolean(),
-});
-
 export type AnnouncementInput = z.infer<typeof announcementInputSchema>;
 export type MonitoringEventInput = z.infer<
   typeof monitoringEventInputSchema
 >;
-export type AttemptAnswerInput = z.infer<typeof attemptAnswerInputSchema>;

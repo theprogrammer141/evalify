@@ -26,27 +26,37 @@ test("attempt totals distinguish status from not started", () => {
 
 test("question progress uses saved responses and review flags may overlap", () => {
   assert.deepEqual(
-    getQuestionProgress(["one", "two", "three"], [
+    getQuestionProgress(["one", "two", "three", "four", "five"], [
       {
         questionId: "one",
-        response: { type: "options", optionIds: ["option-a"] },
+        answer: { kind: "single", optionId: "option-a" },
         markedForReview: true,
       },
       {
         questionId: "two",
-        response: { type: "text", text: "   " },
+        answer: { kind: "written", text: "   " },
         markedForReview: false,
       },
       {
         questionId: "three",
-        response: { type: "options", optionIds: [] },
+        answer: { kind: "multiple", optionIds: [] },
         markedForReview: true,
+      },
+      {
+        questionId: "four",
+        answer: { kind: "multiple", optionIds: ["option-b"] },
+        markedForReview: false,
+      },
+      {
+        questionId: "five",
+        answer: null,
+        markedForReview: false,
       },
     ]),
     {
-      questionCount: 3,
-      answeredCount: 1,
-      unansweredCount: 2,
+      questionCount: 5,
+      answeredCount: 2,
+      unansweredCount: 3,
       reviewCount: 2,
     },
   );

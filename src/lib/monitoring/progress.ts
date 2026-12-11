@@ -1,10 +1,18 @@
-import type { AttemptResponse, AttemptStatus } from "@/lib/db/schema";
+import type { AttemptAnswerValue } from "@/lib/attempts/types";
+import type { AttemptStatus } from "@/lib/db/schema";
 
 type PersistedAnswer = {
   questionId: string;
-  response: AttemptResponse;
+  answer: AttemptAnswerValue | null;
   markedForReview: boolean;
 };
+
+function isAnswered(answer: AttemptAnswerValue | null | undefined): boolean {
+  if (!answer) return false;
+  if (answer.kind === "single") return answer.optionId.length > 0;
+  if (answer.kind === "multiple") return answer.optionIds.length > 0;
+  return answer.text.trim().length > 0;
+}
 
 export function getQuestionProgress(
   questionIds: string[],
@@ -13,13 +21,9 @@ export function getQuestionProgress(
   const answerByQuestion = new Map(
     answers.map((answer) => [answer.questionId, answer]),
   );
-  const answeredCount = questionIds.filter((questionId) => {
-    const response = answerByQuestion.get(questionId)?.response;
-    if (!response) return false;
-    return response.type === "options"
-      ? response.optionIds.length > 0
-      : response.text.trim().length > 0;
-  }).length;
+  const answeredCount = questionIds.filter((questionId) =>
+    isAnswered(answerByQuestion.get(questionId)?.answer),
+  ).length;
 
   return {
     questionCount: questionIds.length,

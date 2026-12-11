@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   announcementInputSchema,
-  attemptAnswerInputSchema,
   monitoringEventInputSchema,
 } from "@/lib/monitoring/validation";
 
@@ -27,30 +26,6 @@ test("monitoring events accept only supported browser signals", () => {
     monitoringEventInputSchema.safeParse({
       type: "CHEATING",
       context: "The candidate cheated.",
-    }).success,
-    false,
-  );
-});
-
-test("answer inputs require well-formed response types", () => {
-  assert.equal(
-    attemptAnswerInputSchema.safeParse({
-      response: { type: "options", optionIds: [] },
-      markedForReview: false,
-    }).success,
-    true,
-  );
-  assert.equal(
-    attemptAnswerInputSchema.safeParse({
-      response: { type: "text", text: "Work shown" },
-      markedForReview: true,
-    }).success,
-    true,
-  );
-  assert.equal(
-    attemptAnswerInputSchema.safeParse({
-      response: { type: "score", value: 100 },
-      markedForReview: false,
     }).success,
     false,
   );

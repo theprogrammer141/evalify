@@ -121,11 +121,6 @@ export const sessions = pgTable("sessions", {
     .defaultNow(),
 });
 
-export const enrollmentStatus = pgEnum("enrollment_status", [
-  "ENROLLED",
-  "WITHDRAWN",
-]);
-
 export const examinations = pgTable(
   "examinations",
   {
@@ -228,30 +223,6 @@ export const examinationQuestions = pgTable(
   ],
 );
 
-export const enrollments = pgTable(
-  "enrollments",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    examinationId: uuid("examination_id")
-      .notNull()
-      .references(() => examinations.id, { onDelete: "cascade" }),
-    candidateId: uuid("candidate_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    status: enrollmentStatus("status").notNull().default("ENROLLED"),
-    enrolledAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-  },
-  (table) => [
-    unique("enrollments_examination_candidate_unique").on(
-      table.examinationId,
-      table.candidateId,
-    ),
-    index("enrollments_candidate_id_idx").on(table.candidateId),
-  ],
-);
-
 export const examinationEnrollments = pgTable(
   "examination_enrollments",
   {
@@ -272,61 +243,6 @@ export const examinationEnrollments = pgTable(
       table.candidateId,
     ),
     index("examination_enrollments_candidate_idx").on(table.candidateId),
-  ],
-);
-
-export const examinationAttempts = pgTable(
-  "examination_attempts",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    examinationId: uuid("examination_id")
-      .notNull()
-      .references(() => examinations.id, { onDelete: "cascade" }),
-    candidateId: uuid("candidate_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "restrict" }),
-    status: attemptStatus("status").notNull().default("IN_PROGRESS"),
-    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-    submittedAt: timestamp("submitted_at", { withTimezone: true }),
-    finalizedAt: timestamp("finalized_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-  },
-  (table) => [
-    uniqueIndex("examination_attempt_candidate_unique").on(
-      table.examinationId,
-      table.candidateId,
-    ),
-    uniqueIndex("examination_attempt_identity_unique").on(
-      table.id,
-      table.examinationId,
-      table.candidateId,
-    ),
-    index("examination_attempt_examination_status_idx").on(
-      table.examinationId,
-      table.status,
-    ),
-    index("examination_attempt_expiry_idx")
-      .on(table.expiresAt)
-      .where(sql`${table.status} = 'IN_PROGRESS'`),
-    check(
-      "examination_attempt_deadline_ordered",
-      sql`${table.expiresAt} > ${table.startedAt}`,
-    ),
-    check(
-      "examination_attempt_final_state_consistent",
-      sql`(${table.status} = 'IN_PROGRESS' AND ${table.submittedAt} IS NULL AND ${table.finalizedAt} IS NULL) OR (${table.status} = 'SUBMITTED' AND ${table.submittedAt} IS NOT NULL AND ${table.finalizedAt} IS NOT NULL) OR (${table.status} = 'EXPIRED' AND ${table.submittedAt} IS NULL AND ${table.finalizedAt} IS NOT NULL)`,
-    ),
-    foreignKey({
-      name: "examination_attempt_enrollment_fk",
-      columns: [table.examinationId, table.candidateId],
-      foreignColumns: [
-        examinationEnrollments.examinationId,
-        examinationEnrollments.candidateId,
-      ],
-    }).onDelete("cascade"),
   ],
 );
 
@@ -354,6 +270,11 @@ export const attempts = pgTable(
       table.examinationId,
       table.candidateId,
     ),
+    unique("attempts_identity_unique").on(
+      table.id,
+      table.examinationId,
+      table.candidateId,
+    ),
     index("attempts_candidate_id_idx").on(table.candidateId),
     index("attempts_examination_id_idx").on(table.examinationId),
     index("attempts_status_expires_at_idx").on(
@@ -374,38 +295,6 @@ export const attempts = pgTable(
     ),
   ],
 );
-
-export const attemptQuestions = pgTable(
-  "attempt_questions",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    attemptId: uuid("attempt_id")
-      .notNull()
-      .references(() => examinationAttempts.id, { onDelete: "cascade" }),
-    sourceAssignmentId: uuid("source_assignment_id").notNull(),
-    position: integer("position").notNull(),
-    prompt: varchar("prompt", { length: 8000 }).notNull(),
-    type: questionType("type").notNull(),
-    marks: integer("marks").notNull(),
-    options: jsonb("options").$type<QuestionOption[]>().notNull().default([]),
-    answerKey: jsonb("answer_key").$type<string[]>().notNull().default([]),
-  },
-  (table) => [
-    uniqueIndex("attempt_questions_position_unique").on(
-      table.attemptId,
-      table.position,
-    ),
-    uniqueIndex("attempt_questions_identity_unique").on(
-      table.id,
-      table.attemptId,
-    ),
-    index("attempt_questions_attempt_idx").on(table.attemptId),
-  ],
-);
-
-export type AttemptResponse =
-  | { type: "options"; optionIds: string[] }
-  | { type: "text"; text: string };
 
 export const attemptAnswers = pgTable(
   "attempt_answers",
@@ -705,33 +594,6 @@ export const examinationReports = pgTable(
   ],
 );
 
-export const examinationAttemptAnswers = pgTable(
-  "examination_attempt_answers",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    attemptId: uuid("attempt_id")
-      .notNull()
-      .references(() => examinationAttempts.id, { onDelete: "cascade" }),
-    questionId: uuid("question_id").notNull(),
-    response: jsonb("response").$type<AttemptResponse>().notNull(),
-    markedForReview: boolean("marked_for_review").notNull().default(false),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-  },
-  (table) => [
-    uniqueIndex("examination_attempt_answers_question_unique").on(
-      table.questionId,
-    ),
-    index("examination_attempt_answers_attempt_idx").on(table.attemptId),
-    foreignKey({
-      name: "examination_attempt_answers_question_attempt_fk",
-      columns: [table.questionId, table.attemptId],
-      foreignColumns: [attemptQuestions.id, attemptQuestions.attemptId],
-    }).onDelete("cascade"),
-  ],
-);
-
 export const monitoringEvents = pgTable(
   "monitoring_events",
   {
@@ -741,7 +603,7 @@ export const monitoringEvents = pgTable(
       .references(() => examinations.id, { onDelete: "cascade" }),
     attemptId: uuid("attempt_id")
       .notNull()
-      .references(() => examinationAttempts.id, { onDelete: "cascade" }),
+      .references(() => attempts.id, { onDelete: "cascade" }),
     candidateId: uuid("candidate_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
@@ -764,9 +626,9 @@ export const monitoringEvents = pgTable(
       name: "monitoring_events_attempt_relationship_fk",
       columns: [table.attemptId, table.examinationId, table.candidateId],
       foreignColumns: [
-        examinationAttempts.id,
-        examinationAttempts.examinationId,
-        examinationAttempts.candidateId,
+        attempts.id,
+        attempts.examinationId,
+        attempts.candidateId,
       ],
     }).onDelete("cascade"),
   ],

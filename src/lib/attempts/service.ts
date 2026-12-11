@@ -11,7 +11,7 @@ import { db } from "@/lib/db";
 import {
   attemptAnswers,
   attempts,
-  enrollments,
+  examinationEnrollments,
   examinationQuestions,
   examinations,
   questions,
@@ -250,10 +250,10 @@ export async function listCandidateExaminations(candidateId: string) {
       attemptId: attempts.id,
       attemptStatus: attempts.status,
     })
-    .from(enrollments)
+    .from(examinationEnrollments)
     .innerJoin(
       examinations,
-      eq(enrollments.examinationId, examinations.id),
+      eq(examinationEnrollments.examinationId, examinations.id),
     )
     .leftJoin(
       attempts,
@@ -262,12 +262,7 @@ export async function listCandidateExaminations(candidateId: string) {
         eq(attempts.candidateId, candidateId),
       ),
     )
-    .where(
-      and(
-        eq(enrollments.candidateId, candidateId),
-        eq(enrollments.status, "ENROLLED"),
-      ),
-    )
+    .where(eq(examinationEnrollments.candidateId, candidateId))
     .orderBy(asc(examinations.opensAt));
 
   return {
@@ -334,13 +329,12 @@ export async function startCandidateAttempt(
     }
 
     const [enrollment] = await transaction
-      .select({ id: enrollments.id })
-      .from(enrollments)
+      .select({ id: examinationEnrollments.id })
+      .from(examinationEnrollments)
       .where(
         and(
-          eq(enrollments.examinationId, examinationId),
-          eq(enrollments.candidateId, candidateId),
-          eq(enrollments.status, "ENROLLED"),
+          eq(examinationEnrollments.examinationId, examinationId),
+          eq(examinationEnrollments.candidateId, candidateId),
         ),
       )
       .limit(1);
