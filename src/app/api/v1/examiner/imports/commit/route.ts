@@ -20,6 +20,7 @@ export async function POST(request: Request) {
       duplicatePolicy: payload.duplicatePolicy,
       idempotencyKey: payload.idempotencyKey,
       expectedPayloadHash: payload.expectedPayloadHash,
+      expectedPreviewStateHash: payload.expectedPreviewStateHash,
       bytes: payload.bytes,
       filename: payload.filename,
       mimeType: payload.mimeType,

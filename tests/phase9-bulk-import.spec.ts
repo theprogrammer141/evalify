@@ -255,6 +255,12 @@ test("phase 9 bulk import: UI preview, diagnostics, atomic commit, templates, hi
     // 6. Verify records actually persisted on Examination Setup page (3 questions, 16 marks, 2 candidates)
     await page.goto(`/examiner/examinations/${examId}`);
     await expect(page.getByRole("heading", { name: examTitle })).toBeVisible();
+    await expect(
+      page.locator("header div", { hasText: /^Questions3$/ }),
+    ).toBeVisible();
+    await expect(
+      page.locator("header div", { hasText: /^Total marks16$/ }),
+    ).toBeVisible();
     await expect(page.getByText(candidate1Email)).toBeVisible();
     await expect(page.getByText(candidate2Email)).toBeVisible();
   } finally {

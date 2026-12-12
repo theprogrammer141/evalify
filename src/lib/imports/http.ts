@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { ImportParseError, MAX_IMPORT_FILE_BYTES } from "@/lib/imports/parser";
 import { ImportServiceError } from "@/lib/imports/service";
 
+export const MAX_IMPORT_REQUEST_BYTES = MAX_IMPORT_FILE_BYTES + 256 * 1024; // 2 MB file + multipart overhead
+
 export function importErrorResponse(error: unknown): NextResponse {
   if (error instanceof ImportParseError) {
     return NextResponse.json(
@@ -18,6 +20,60 @@ export function importErrorResponse(error: unknown): NextResponse {
   throw error;
 }
 
+async function readBoundedRequestBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      throw new ImportParseError(
+        "file_too_large",
+        `The upload request exceeds the ${Math.round(MAX_IMPORT_FILE_BYTES / (1024 * 1024))} MB file size limit.`,
+        413,
+      );
+    }
+  }
+
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        throw new ImportParseError(
+          "file_too_large",
+          `The upload request exceeds the ${Math.round(MAX_IMPORT_FILE_BYTES / (1024 * 1024))} MB file size limit.`,
+          413,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 export async function readMultipartImportForm(request: Request): Promise<{
   bytes: Uint8Array;
   filename: string;
@@ -28,6 +84,7 @@ export async function readMultipartImportForm(request: Request): Promise<{
   duplicatePolicy: string;
   idempotencyKey: string;
   expectedPayloadHash: string | null;
+  expectedPreviewStateHash: string | null;
 }> {
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("multipart/form-data")) {
@@ -38,9 +95,17 @@ export async function readMultipartImportForm(request: Request): Promise<{
     );
   }
 
+  const rawBody = await readBoundedRequestBytes(
+    request,
+    MAX_IMPORT_REQUEST_BYTES,
+  );
+
   let formData: FormData;
   try {
-    formData = await request.formData();
+    const bodyBuffer = new Uint8Array(rawBody);
+    formData = await new Response(bodyBuffer, {
+      headers: { "content-type": contentType },
+    }).formData();
   } catch {
     throw new ImportParseError(
       "malformed_file",
@@ -86,5 +151,6 @@ export async function readMultipartImportForm(request: Request): Promise<{
     duplicatePolicy: readString("duplicatePolicy") || "REJECT",
     idempotencyKey: readString("idempotencyKey"),
     expectedPayloadHash: readString("expectedPayloadHash") || null,
+    expectedPreviewStateHash: readString("expectedPreviewStateHash") || null,
   };
 }

@@ -174,3 +174,43 @@ test("sanitizes filenames and computes deterministic payload hashes", () => {
   assert.match(hashA, /^[a-f0-9]{64}$/);
   assert.notEqual(hashA, hashB);
 });
+
+test("detects CSV extension on untruncated long filenames with octet-stream MIME", () => {
+  const longName = `${"a".repeat(260)}.csv`;
+  const parsed = parseImportFile({
+    bytes: encoder.encode("name,email\nAda,ada@example.edu\n"),
+    filename: longName,
+    mimeType: "application/octet-stream",
+    importType: "CANDIDATES",
+  });
+
+  assert.equal(parsed.format, "CSV");
+  assert.equal(parsed.originalFilename.length, 255);
+  assert.equal(parsed.records.length, 1);
+});
+
+test("tracks exact CSV source starting lines across quoted multiline records", () => {
+  const csv = [
+    "type,prompt,category,difficulty,marks",
+    'WRITTEN_RESPONSE,"Line one',
+    "Line two",
+    'Line three",Systems,EASY,5',
+    "",
+    'WRITTEN_RESPONSE,"Second question",Systems,MEDIUM,4',
+  ].join("\n");
+
+  const parsed = parseImportFile({
+    bytes: encoder.encode(csv),
+    filename: "multiline.csv",
+    mimeType: "text/csv",
+    importType: "QUESTIONS",
+  });
+
+  assert.equal(parsed.records.length, 2);
+  assert.equal(parsed.records[0].rowNumber, 2);
+  assert.equal(parsed.records[1].rowNumber, 6);
+  assert.equal(
+    parsed.records[0].raw.prompt,
+    "Line one\nLine two\nLine three",
+  );
+});

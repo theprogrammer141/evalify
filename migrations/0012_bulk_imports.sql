@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS bulk_import_jobs (
   invalid_records integer NOT NULL DEFAULT 0,
   duplicate_records integer NOT NULL DEFAULT 0,
   outcome bulk_import_outcome NOT NULL,
-  summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+  summary jsonb NOT NULL DEFAULT '{"assignedToExamination":false,"skippedExistingCount":0,"withinFileDuplicateCount":0,"errorSample":[],"message":""}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT bulk_import_jobs_examiner_idempotency_unique
     UNIQUE (examiner_id, idempotency_key),
@@ -81,3 +81,6 @@ CREATE INDEX IF NOT EXISTS bulk_import_jobs_examiner_created_idx
 
 CREATE INDEX IF NOT EXISTS bulk_import_jobs_examination_created_idx
   ON bulk_import_jobs (examination_id, created_at DESC);
+
+ALTER TABLE bulk_import_jobs
+  ALTER COLUMN summary SET DEFAULT '{"assignedToExamination":false,"skippedExistingCount":0,"withinFileDuplicateCount":0,"errorSample":[],"message":""}'::jsonb;

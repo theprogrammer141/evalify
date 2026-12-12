@@ -7,9 +7,26 @@ import type { BulkImportType } from "@/lib/imports/types";
 
 export const instant = false;
 
+type QueryValue = string | string[] | undefined;
+
 type PageProps = {
-  searchParams: Promise<{ examinationId?: string; type?: string }>;
+  searchParams: Promise<{ examinationId?: QueryValue; type?: QueryValue }>;
 };
+
+function firstQueryValue(value: QueryValue): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (typeof entry === "string" && entry.trim()) {
+        return entry.trim();
+      }
+    }
+  }
+  return null;
+}
 
 export default async function ExaminerImportsPage({ searchParams }: PageProps) {
   const user = await requirePageRole("EXAMINER");
@@ -19,12 +36,24 @@ export default async function ExaminerImportsPage({ searchParams }: PageProps) {
     searchParams,
   ]);
 
+  const rawType = firstQueryValue(query.type);
   const initialType: BulkImportType =
-    query.type?.toUpperCase() === "CANDIDATES" ? "CANDIDATES" : "QUESTIONS";
-  const initialExaminationId =
-    query.examinationId &&
-    examinations.some((exam) => exam.id === query.examinationId)
-      ? query.examinationId
+    rawType?.toUpperCase() === "CANDIDATES" ? "CANDIDATES" : "QUESTIONS";
+
+  const requestedExamId = firstQueryValue(query.examinationId);
+  const matchedExam = requestedExamId
+    ? examinations.find((exam) => exam.id === requestedExamId) ?? null
+    : null;
+  const now = new Date();
+  const isMatchedMutable =
+    matchedExam !== null &&
+    matchedExam.status !== "COMPLETED" &&
+    matchedExam.closesAt > now;
+
+  const initialExaminationId = isMatchedMutable ? matchedExam.id : null;
+  const unavailableLinkedExamTitle =
+    requestedExamId && !isMatchedMutable
+      ? (matchedExam?.title ?? "The linked examination")
       : null;
 
   return (
@@ -35,12 +64,14 @@ export default async function ExaminerImportsPage({ searchParams }: PageProps) {
           title: exam.title,
           status: exam.status,
           availability: exam.availability,
+          closesAt: exam.closesAt.toISOString(),
           questionCount: exam.questionCount,
           candidateCount: exam.candidateCount,
         }))}
         initialExaminationId={initialExaminationId}
         initialHistory={history}
         initialType={initialType}
+        unavailableLinkedExamTitle={unavailableLinkedExamTitle}
       />
     </AppShell>
   );

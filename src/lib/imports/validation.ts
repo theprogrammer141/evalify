@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Papa from "papaparse";
 import { z } from "zod";
 import {
@@ -42,37 +42,91 @@ const FORBIDDEN_CREDENTIAL_KEYS = new Set([
 
 const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"] as const;
 
+type FieldEntry = { originalKey: string; value: unknown };
+type NormalizedFieldMap = Map<string, FieldEntry[]>;
+
 function normalizeKeyName(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+function isPopulatedValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string" && value.trim() === "") return false;
+  return true;
+}
+
+function canonicalComparableValue(value: unknown): string {
+  if (typeof value === "string") return `s:${value.trim()}`;
+  if (typeof value === "number") return `n:${value}`;
+  if (typeof value === "boolean") return `b:${value}`;
+  try {
+    return `j:${JSON.stringify(value)}`;
+  } catch {
+    return `o:${Object.prototype.toString.call(value)}`;
+  }
+}
+
 function buildNormalizedFieldMap(
   raw: Record<string, unknown>,
-): Map<string, { originalKey: string; value: unknown }> {
-  const map = new Map<string, { originalKey: string; value: unknown }>();
+): NormalizedFieldMap {
+  const map: NormalizedFieldMap = new Map();
   for (const [key, value] of Object.entries(raw)) {
     const normalized = normalizeKeyName(key);
-    if (!map.has(normalized)) {
-      map.set(normalized, { originalKey: key, value });
+    const list = map.get(normalized);
+    if (list) {
+      list.push({ originalKey: key, value });
+    } else {
+      map.set(normalized, [{ originalKey: key, value }]);
     }
   }
   return map;
 }
 
 function getFieldValue(
-  fields: Map<string, { originalKey: string; value: unknown }>,
+  fields: NormalizedFieldMap,
   aliases: string[],
+  fieldName: string,
+  errors: ImportFieldError[],
 ): unknown {
+  const populated: FieldEntry[] = [];
+  const seenAliases = new Set<string>();
+
   for (const alias of aliases) {
-    const entry = fields.get(normalizeKeyName(alias));
-    if (entry !== undefined && entry.value !== undefined && entry.value !== null) {
-      if (typeof entry.value === "string" && entry.value.trim() === "") {
-        continue;
+    const norm = normalizeKeyName(alias);
+    if (seenAliases.has(norm)) continue;
+    seenAliases.add(norm);
+    const entries = fields.get(norm);
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (isPopulatedValue(entry.value)) {
+        populated.push(entry);
       }
-      return entry.value;
     }
   }
-  return undefined;
+
+  if (populated.length === 0) return undefined;
+  if (populated.length === 1) return populated[0].value;
+
+  const firstComparable = canonicalComparableValue(populated[0].value);
+  const hasConflict = populated.some(
+    (entry) => canonicalComparableValue(entry.value) !== firstComparable,
+  );
+  if (hasConflict) {
+    const aliasNames = populated.map((entry) => entry.originalKey).join(", ");
+    errors.push({
+      field: fieldName,
+      code: "conflicting_field_aliases",
+      message: `Conflicting values were supplied across alias fields (${aliasNames}).`,
+      suggestion: `Keep only one value for ${fieldName} and remove conflicting alias columns or keys.`,
+    });
+    return undefined;
+  }
+
+  return populated[0].value;
+}
+
+function containsNulChar(value: string): boolean {
+  return value.includes("\u0000");
 }
 
 function detectForbiddenCredentialFields(
@@ -96,12 +150,87 @@ export function normalizeQuestionPrompt(prompt: string): string {
   return prompt.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-export function questionFingerprint(
-  type: string,
-  prompt: string,
-): string {
-  const normalizedType = type === "WRITTEN" ? "WRITTEN_RESPONSE" : type.trim().toUpperCase();
-  return `${normalizedType}::${normalizeQuestionPrompt(prompt)}`;
+function normalizeTextSegment(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export type QuestionFingerprintInput = {
+  type: string;
+  prompt: string;
+  category?: string;
+  difficulty?: string;
+  marks?: number;
+  options?: Array<{ id: string; text: string }>;
+  answerKey?: string[];
+  markingGuidelines?: string;
+};
+
+/**
+ * Computes a content-based fingerprint covering all grading-relevant fields
+ * (type, prompt, category, difficulty, marks, options, correct option texts,
+ * and written rubric) while excluding generated option UUIDs.
+ */
+export function questionFingerprint(input: QuestionFingerprintInput): string {
+  const normalizedType =
+    input.type === "WRITTEN" ? "WRITTEN_RESPONSE" : input.type.trim().toUpperCase();
+  const options = input.options ?? [];
+  const optionTextById = new Map(
+    options.map((opt) => [opt.id, normalizeTextSegment(opt.text)]),
+  );
+  const normalizedOptions = options.map((opt) => normalizeTextSegment(opt.text));
+  const normalizedCorrectTexts = (input.answerKey ?? [])
+    .map((id) => optionTextById.get(id) ?? "")
+    .filter(Boolean)
+    .sort();
+
+  const canonical = {
+    type: normalizedType,
+    prompt: normalizeQuestionPrompt(input.prompt),
+    category: normalizeTextSegment(input.category ?? ""),
+    difficulty: (input.difficulty ?? "").trim().toUpperCase(),
+    marks: input.marks ?? 0,
+    options: normalizedType === "WRITTEN_RESPONSE" ? [] : normalizedOptions,
+    correctOptions:
+      normalizedType === "WRITTEN_RESPONSE" ? [] : normalizedCorrectTexts,
+    markingGuidelines: normalizeTextSegment(input.markingGuidelines ?? ""),
+  };
+
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+export function questionFingerprintFromDbRow(row: {
+  type: string;
+  prompt: string;
+  category: string;
+  difficulty: string;
+  marks: number;
+  options: Array<{ id: string; text: string }>;
+  markingRules: Record<string, unknown>;
+}): string {
+  const answerKey =
+    row.type === "SINGLE_CHOICE" &&
+    typeof row.markingRules.correctOptionId === "string"
+      ? [row.markingRules.correctOptionId]
+      : row.type === "MULTIPLE_SELECT" &&
+          Array.isArray(row.markingRules.correctOptionIds)
+        ? row.markingRules.correctOptionIds.filter(
+            (id): id is string => typeof id === "string",
+          )
+        : [];
+
+  const markingGuidelines =
+    typeof row.markingRules.rubric === "string" ? row.markingRules.rubric : "";
+
+  return questionFingerprint({
+    type: row.type,
+    prompt: row.prompt,
+    category: row.category,
+    difficulty: row.difficulty,
+    marks: row.marks,
+    options: row.options,
+    answerKey,
+    markingGuidelines,
+  });
 }
 
 type ParsedOptionCandidate = {
@@ -109,7 +238,6 @@ type ParsedOptionCandidate = {
   text: string;
   label: string;
   explicitKey?: string;
-  fromLetteredColumn: boolean;
 };
 
 function parsePositiveInteger(value: unknown): number | null {
@@ -126,28 +254,33 @@ function parsePositiveInteger(value: unknown): number | null {
 }
 
 function extractOptionsFromRow(
-  fields: Map<string, { originalKey: string; value: unknown }>,
+  fields: NormalizedFieldMap,
   errors: ImportFieldError[],
 ): { options: ParsedOptionCandidate[]; hadOptionInput: boolean } {
-  const rawOptionsField = getFieldValue(fields, ["options", "choices"]);
+  const rawOptionsField = getFieldValue(
+    fields,
+    ["options", "choices"],
+    "options",
+    errors,
+  );
 
   // Check option_a .. option_j columns
   const columnValues: Array<{ letter: string; raw: unknown }> = [];
   let highestPopulatedIndex = -1;
   for (let index = 0; index < OPTION_LETTERS.length; index += 1) {
     const letter = OPTION_LETTERS[index];
-    const entry =
-      fields.get(`option${letter.toLowerCase()}`) ??
-      fields.get(`choice${letter.toLowerCase()}`);
-    const val = entry?.value;
-    const isPresent =
-      val !== undefined &&
-      val !== null &&
-      !(typeof val === "string" && val.trim() === "");
+    const colFieldName = `option_${letter.toLowerCase()}`;
+    const val = getFieldValue(
+      fields,
+      [`option_${letter.toLowerCase()}`, `choice_${letter.toLowerCase()}`],
+      colFieldName,
+      errors,
+    );
+    const isPresent = val !== undefined;
     if (isPresent) {
       highestPopulatedIndex = index;
     }
-    columnValues.push({ letter, raw: isPresent ? val : undefined });
+    columnValues.push({ letter, raw: val });
   }
 
   const hasColumnOptions = highestPopulatedIndex >= 0;
@@ -170,37 +303,47 @@ function extractOptionsFromRow(
   if (hasColumnOptions) {
     for (let index = 0; index <= highestPopulatedIndex; index += 1) {
       const col = columnValues[index];
+      const colField = `option_${col.letter.toLowerCase()}`;
       if (col.raw === undefined) {
         errors.push({
-          field: `option_${col.letter.toLowerCase()}`,
+          field: colField,
           code: "empty_option_gap",
           message: `Option ${col.letter} is empty while later option columns are populated.`,
-          suggestion: `Fill in option_${col.letter.toLowerCase()} or shift later options so there are no blank gaps.`,
+          suggestion: `Fill in ${colField} or shift later options so there are no blank gaps.`,
         });
         continue;
       }
       if (typeof col.raw !== "string" && typeof col.raw !== "number") {
         errors.push({
-          field: `option_${col.letter.toLowerCase()}`,
+          field: colField,
           code: "invalid_option_value",
           message: `Option ${col.letter} must be text.`,
-          suggestion: `Provide a non-empty text string for option_${col.letter.toLowerCase()}.`,
+          suggestion: `Provide a non-empty text string for ${colField}.`,
         });
         continue;
       }
       const text = String(col.raw).trim();
       if (!text) {
         errors.push({
-          field: `option_${col.letter.toLowerCase()}`,
+          field: colField,
           code: "empty_option",
           message: `Option ${col.letter} cannot be blank.`,
           suggestion: `Provide answer text for option ${col.letter}.`,
         });
         continue;
       }
+      if (containsNulChar(text)) {
+        errors.push({
+          field: colField,
+          code: "invalid_null_character",
+          message: `Option ${col.letter} must not contain NUL characters.`,
+          suggestion: `Remove NUL (\\u0000) control characters from ${colField}.`,
+        });
+        continue;
+      }
       if (text.length > 500) {
         errors.push({
-          field: `option_${col.letter.toLowerCase()}`,
+          field: colField,
           code: "option_too_long",
           message: `Option ${col.letter} exceeds the 500-character limit.`,
           suggestion: `Shorten option ${col.letter} to 500 characters or fewer.`,
@@ -211,7 +354,6 @@ function extractOptionsFromRow(
         id: randomUUID(),
         text,
         label: col.letter,
-        fromLetteredColumn: true,
       });
     }
     return { options: parsedOptions, hadOptionInput };
@@ -228,6 +370,15 @@ function extractOptionsFromRow(
           const decoded = JSON.parse(trimmed);
           if (Array.isArray(decoded)) {
             rawArray = decoded;
+          } else {
+            errors.push({
+              field: "options",
+              code: "invalid_options_type",
+              message: "Options JSON must be an array of options.",
+              suggestion:
+                'Use a JSON array such as ["Paris", "Berlin", "Madrid"].',
+            });
+            return { options: [], hadOptionInput };
           }
         } catch {
           errors.push({
@@ -235,7 +386,7 @@ function extractOptionsFromRow(
             code: "malformed_options_json",
             message: "The options field looks like JSON but could not be parsed.",
             suggestion:
-              "Use a valid JSON array of option strings or pipe-separated values (e.g. \"Paris|Berlin|Madrid\").",
+              'Use a valid JSON array of option strings or pipe-separated values (e.g. "Paris|Berlin|Madrid").',
           });
           return { options: [], hadOptionInput };
         }
@@ -282,6 +433,15 @@ function extractOptionsFromRow(
           });
           continue;
         }
+        if (containsNulChar(text)) {
+          errors.push({
+            field: "options",
+            code: "invalid_null_character",
+            message: `Option ${label} must not contain NUL characters.`,
+            suggestion: "Remove NUL (\\u0000) control characters from option text.",
+          });
+          continue;
+        }
         if (text.length > 500) {
           errors.push({
             field: "options",
@@ -295,7 +455,6 @@ function extractOptionsFromRow(
           id: randomUUID(),
           text,
           label,
-          fromLetteredColumn: false,
         });
       } else if (
         typeof entry === "object" &&
@@ -318,6 +477,15 @@ function extractOptionsFromRow(
           });
           continue;
         }
+        if (containsNulChar(text)) {
+          errors.push({
+            field: "options",
+            code: "invalid_null_character",
+            message: `Option ${label} must not contain NUL characters.`,
+            suggestion: "Remove NUL (\\u0000) control characters from option text.",
+          });
+          continue;
+        }
         if (text.length > 500) {
           errors.push({
             field: "options",
@@ -328,6 +496,15 @@ function extractOptionsFromRow(
           continue;
         }
         if (explicitKey) {
+          if (containsNulChar(explicitKey)) {
+            errors.push({
+              field: "options",
+              code: "invalid_null_character",
+              message: `Option ${label} identifier must not contain NUL characters.`,
+              suggestion: "Remove NUL (\\u0000) control characters from option IDs.",
+            });
+            continue;
+          }
           const loweredKey = explicitKey.toLowerCase();
           if (seenExplicitKeys.has(loweredKey)) {
             errors.push({
@@ -342,27 +519,59 @@ function extractOptionsFromRow(
         }
         const resolvedUuid =
           explicitKey && uuidSchema.safeParse(explicitKey).success
-            ? explicitKey
+            ? explicitKey.toLowerCase()
             : randomUUID();
         parsedOptions.push({
           id: resolvedUuid,
           text,
           label,
           explicitKey,
-          fromLetteredColumn: false,
         });
       } else {
         errors.push({
           field: "options",
           code: "invalid_option_entry",
           message: `Option ${label} must be a string or an object with a "text" field.`,
-          suggestion: 'Use strings like ["Paris", "Berlin"] or objects like [{"id": "A", "text": "Paris"}].',
+          suggestion:
+            'Use strings like ["Paris", "Berlin"] or objects like [{"id": "A", "text": "Paris"}].',
         });
       }
     }
   }
 
   return { options: parsedOptions, hadOptionInput };
+}
+
+function validateCorrectOptionArray(
+  items: unknown[],
+  errors: ImportFieldError[],
+): string[] {
+  const refs: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string" && typeof item !== "number") {
+      errors.push({
+        field: "correctOptions",
+        code: "invalid_correct_option_type",
+        message: "Each correct option reference must be a string or number.",
+        suggestion:
+          'Reference options by letter (e.g. "A"), option ID, or exact option text.',
+      });
+      continue;
+    }
+    const trimmed = String(item).trim();
+    if (!trimmed) {
+      errors.push({
+        field: "correctOptions",
+        code: "invalid_correct_option_type",
+        message: "Correct option references cannot be empty.",
+        suggestion:
+          'Remove blank entries and reference options by letter (e.g. "A") or exact option text.',
+      });
+      continue;
+    }
+    refs.push(trimmed);
+  }
+  return refs;
 }
 
 function extractCorrectReferences(
@@ -375,21 +584,7 @@ function extractCorrectReferences(
   }
 
   if (Array.isArray(rawCorrect)) {
-    const refs: string[] = [];
-    for (const item of rawCorrect) {
-      if (typeof item !== "string" && typeof item !== "number") {
-        errors.push({
-          field: "correctOptions",
-          code: "invalid_correct_option_type",
-          message: "Each correct option reference must be a string.",
-          suggestion: 'Reference options by letter (e.g. "A"), option ID, or exact option text.',
-        });
-        continue;
-      }
-      const trimmed = String(item).trim();
-      if (trimmed) refs.push(trimmed);
-    }
-    return refs;
+    return validateCorrectOptionArray(rawCorrect, errors);
   }
 
   if (typeof rawCorrect === "string" || typeof rawCorrect === "number") {
@@ -408,9 +603,7 @@ function extractCorrectReferences(
       try {
         const parsed = JSON.parse(trimmed);
         if (Array.isArray(parsed)) {
-          return parsed
-            .map((item) => (typeof item === "string" || typeof item === "number" ? String(item).trim() : ""))
-            .filter(Boolean);
+          return validateCorrectOptionArray(parsed, errors);
         }
       } catch {
         // fall through to delimiter split
@@ -432,51 +625,70 @@ function extractCorrectReferences(
     field: "correctOptions",
     code: "invalid_correct_option_type",
     message: "Correct option reference must be a string or an array of strings.",
-    suggestion: 'Use an option letter (e.g. "A"), semicolon-separated letters ("A;C"), or a JSON array (["A", "C"]).',
+    suggestion:
+      'Use an option letter (e.g. "A"), semicolon-separated letters ("A;C"), or a JSON array (["A", "C"]).',
   });
   return [];
 }
 
+type OptionRefResolution =
+  | { kind: "matched"; option: ParsedOptionCandidate }
+  | { kind: "ambiguous" }
+  | { kind: "not_found" };
+
+/**
+ * Resolves a correct-option reference identically for CSV and JSON:
+ * 1. Exact UUID or explicit non-letter option identifier match.
+ * 2. Evaluate both option-letter/key match (A..J) and option-text match.
+ *    If both match DIFFERENT options, reject as ambiguous rather than guessing.
+ */
 function resolveCorrectOptionRef(
   ref: string,
   options: ParsedOptionCandidate[],
-): ParsedOptionCandidate | null {
-  // 1. Exact explicit key / UUID match
-  const byExplicitKey = options.find(
-    (opt) => opt.id === ref || opt.explicitKey === ref,
-  );
-  if (byExplicitKey) return byExplicitKey;
-
-  // 2. Explicit CSV lettered column match (A..J)
+): OptionRefResolution {
+  const loweredRef = ref.toLowerCase();
   const upperRef = ref.toUpperCase();
-  if (options.some((opt) => opt.fromLetteredColumn)) {
-    const byColumnLabel = options.find((opt) => opt.label === upperRef);
-    if (byColumnLabel) return byColumnLabel;
-  }
 
-  // 3. Exact option text match
-  const byExactText = options.find((opt) => opt.text === ref);
-  if (byExactText) return byExactText;
+  // 1. Exact UUID match or explicit custom key (non-single-letter A..J)
+  const byExactId = options.find((opt) => opt.id.toLowerCase() === loweredRef);
+  if (byExactId) return { kind: "matched", option: byExactId };
 
-  // 4. Case-insensitive explicit key match (e.g. "a" -> explicitKey "A")
-  const byCiExplicitKey = options.find(
-    (opt) => opt.explicitKey && opt.explicitKey.toLowerCase() === ref.toLowerCase(),
+  const byCustomKey = options.find(
+    (opt) =>
+      opt.explicitKey &&
+      !/^[A-J]$/i.test(opt.explicitKey) &&
+      opt.explicitKey.toLowerCase() === loweredRef,
   );
-  if (byCiExplicitKey) return byCiExplicitKey;
+  if (byCustomKey) return { kind: "matched", option: byCustomKey };
 
-  // 5. Case-insensitive unique option text match
-  const ciTextMatches = options.filter(
-    (opt) => opt.text.toLowerCase() === ref.toLowerCase(),
-  );
-  if (ciTextMatches.length === 1) return ciTextMatches[0];
-
-  // 6. Positional letter match (A..J)
+  // 2. Compare letter/explicit-letter-key match vs option-text match identically in CSV and JSON
+  let letterMatch: ParsedOptionCandidate | null = null;
   if (/^[A-J]$/.test(upperRef)) {
-    const byLetter = options.find((opt) => opt.label === upperRef);
-    if (byLetter) return byLetter;
+    letterMatch =
+      options.find(
+        (opt) =>
+          opt.explicitKey?.toUpperCase() === upperRef ||
+          (!opt.explicitKey && opt.label === upperRef),
+      ) ?? null;
   }
 
-  return null;
+  let textMatch: ParsedOptionCandidate | null =
+    options.find((opt) => opt.text === ref) ?? null;
+  if (!textMatch) {
+    const ciMatches = options.filter(
+      (opt) => opt.text.toLowerCase() === loweredRef,
+    );
+    if (ciMatches.length === 1) {
+      textMatch = ciMatches[0];
+    }
+  }
+
+  if (letterMatch && textMatch && letterMatch.id !== textMatch.id) {
+    return { kind: "ambiguous" };
+  }
+
+  const matched = letterMatch ?? textMatch;
+  return matched ? { kind: "matched", option: matched } : { kind: "not_found" };
 }
 
 export type ValidatedQuestionRow = {
@@ -527,49 +739,58 @@ export function validateQuestionImportRecords(input: {
 
     const fields = buildNormalizedFieldMap(record.raw);
 
-    const rawType = getFieldValue(fields, ["type", "question_type", "questionType"]);
-    const rawPrompt = getFieldValue(fields, [
+    const rawType = getFieldValue(
+      fields,
+      ["type", "question_type", "questionType"],
+      "type",
+      errors,
+    );
+    const rawPrompt = getFieldValue(
+      fields,
+      ["prompt", "question", "question_text", "questionText", "text"],
       "prompt",
-      "question",
-      "question_text",
-      "questionText",
-      "text",
-    ]);
-    const rawCategory = getFieldValue(fields, [
+      errors,
+    );
+    const rawCategory = getFieldValue(
+      fields,
+      ["category", "topic", "category_topic", "subject"],
       "category",
-      "topic",
-      "category_topic",
-      "subject",
-    ]);
-    const rawDifficulty = getFieldValue(fields, [
+      errors,
+    );
+    const rawDifficulty = getFieldValue(
+      fields,
+      ["difficulty", "level", "difficulty_level"],
       "difficulty",
-      "level",
-      "difficulty_level",
-    ]);
-    const rawMarks = getFieldValue(fields, [
+      errors,
+    );
+    const rawMarks = getFieldValue(
+      fields,
+      ["marks", "max_marks", "maxMarks", "points", "score"],
       "marks",
-      "max_marks",
-      "maxMarks",
-      "points",
-      "score",
-    ]);
-    const rawGuidelines = getFieldValue(fields, [
-      "marking_guidelines",
+      errors,
+    );
+    const rawGuidelines = getFieldValue(
+      fields,
+      ["marking_guidelines", "markingGuidelines", "rubric", "guidelines"],
       "markingGuidelines",
-      "rubric",
-      "guidelines",
-    ]);
-    const rawCorrect = getFieldValue(fields, [
-      "correct_options",
+      errors,
+    );
+    const rawCorrect = getFieldValue(
+      fields,
+      [
+        "correct_options",
+        "correctOptions",
+        "correct_option",
+        "correctOption",
+        "answer_key",
+        "answerKey",
+        "correct_answers",
+        "correctAnswers",
+        "correct",
+      ],
       "correctOptions",
-      "correct_option",
-      "correctOption",
-      "answer_key",
-      "answerKey",
-      "correct_answers",
-      "correctAnswers",
-      "correct",
-    ]);
+      errors,
+    );
 
     const normalizedType =
       typeof rawType === "string" ? rawType.trim().toUpperCase() : "";
@@ -580,31 +801,57 @@ export function validateQuestionImportRecords(input: {
         ? normalizedType
         : null;
 
-    if (!rawType) {
+    if (rawType === undefined) {
+      if (!errors.some((e) => e.field === "type")) {
+        errors.push({
+          field: "type",
+          code: "required",
+          message: "Question type is required.",
+          suggestion:
+            "Set type to SINGLE_CHOICE, MULTIPLE_SELECT, or WRITTEN_RESPONSE.",
+        });
+      }
+    } else if (typeof rawType !== "string") {
       errors.push({
         field: "type",
-        code: "required",
-        message: "Question type is required.",
+        code: "invalid_type",
+        message: "Question type must be a string.",
         suggestion:
-          "Set type to SINGLE_CHOICE, MULTIPLE_SELECT, or WRITTEN_RESPONSE.",
+          "Use SINGLE_CHOICE, MULTIPLE_SELECT, or WRITTEN_RESPONSE.",
       });
     } else if (!validType) {
       errors.push({
         field: "type",
         code: "unsupported_question_type",
-        message: `Unsupported question type "${String(rawType)}".`,
+        message: `Unsupported question type "${rawType.trim()}".`,
         suggestion:
           "Use SINGLE_CHOICE, MULTIPLE_SELECT, or WRITTEN_RESPONSE.",
       });
     }
 
     const prompt = typeof rawPrompt === "string" ? rawPrompt.trim() : "";
-    if (!prompt) {
+    if (rawPrompt === undefined) {
+      if (!errors.some((e) => e.field === "prompt")) {
+        errors.push({
+          field: "prompt",
+          code: "required",
+          message: "Question text (prompt) must not be empty.",
+          suggestion: "Provide the question text in the prompt column/field.",
+        });
+      }
+    } else if (typeof rawPrompt !== "string") {
       errors.push({
         field: "prompt",
-        code: "required",
-        message: "Question text (prompt) must not be empty.",
-        suggestion: "Provide the question text in the prompt column/field.",
+        code: "invalid_type",
+        message: "Question text (prompt) must be plain text.",
+        suggestion: "Provide the question text as a string.",
+      });
+    } else if (containsNulChar(prompt)) {
+      errors.push({
+        field: "prompt",
+        code: "invalid_null_character",
+        message: "Question text must not contain NUL characters.",
+        suggestion: "Remove NUL (\\u0000) control characters from the prompt.",
       });
     } else if (prompt.length > 8000) {
       errors.push({
@@ -616,13 +863,29 @@ export function validateQuestionImportRecords(input: {
     }
 
     const category = typeof rawCategory === "string" ? rawCategory.trim() : "";
-    if (!category) {
+    if (rawCategory === undefined) {
+      if (!errors.some((e) => e.field === "category")) {
+        errors.push({
+          field: "category",
+          code: "required",
+          message: "Category or topic is required.",
+          suggestion:
+            'Provide a category/topic (for example, "Algorithms" or "Databases").',
+        });
+      }
+    } else if (typeof rawCategory !== "string") {
       errors.push({
         field: "category",
-        code: "required",
-        message: "Category or topic is required.",
-        suggestion:
-          'Provide a category/topic (for example, "Algorithms" or "Databases").',
+        code: "invalid_type",
+        message: "Category or topic must be plain text.",
+        suggestion: "Provide the category/topic as a string.",
+      });
+    } else if (containsNulChar(category)) {
+      errors.push({
+        field: "category",
+        code: "invalid_null_character",
+        message: "Category must not contain NUL characters.",
+        suggestion: "Remove NUL (\\u0000) control characters from category.",
       });
     } else if (category.length > 120) {
       errors.push({
@@ -644,29 +907,47 @@ export function validateQuestionImportRecords(input: {
         ? normalizedDifficulty
         : null;
 
-    if (!rawDifficulty) {
+    if (rawDifficulty === undefined) {
+      if (!errors.some((e) => e.field === "difficulty")) {
+        errors.push({
+          field: "difficulty",
+          code: "required",
+          message: "Difficulty is required.",
+          suggestion: "Set difficulty to EASY, MEDIUM, or HARD.",
+        });
+      }
+    } else if (typeof rawDifficulty !== "string") {
       errors.push({
         field: "difficulty",
-        code: "required",
-        message: "Difficulty is required.",
-        suggestion: "Set difficulty to EASY, MEDIUM, or HARD.",
+        code: "invalid_type",
+        message: "Difficulty must be a string.",
+        suggestion: "Use EASY, MEDIUM, or HARD.",
       });
     } else if (!validDifficulty) {
       errors.push({
         field: "difficulty",
         code: "invalid_difficulty",
-        message: `Invalid difficulty "${String(rawDifficulty)}".`,
+        message: `Invalid difficulty "${rawDifficulty.trim()}".`,
         suggestion: "Use EASY, MEDIUM, or HARD.",
       });
     }
 
     const marks = parsePositiveInteger(rawMarks);
     if (rawMarks === undefined) {
+      if (!errors.some((e) => e.field === "marks")) {
+        errors.push({
+          field: "marks",
+          code: "required",
+          message: "Marks is required.",
+          suggestion: "Provide a positive whole number between 1 and 10000.",
+        });
+      }
+    } else if (typeof rawMarks !== "number" && typeof rawMarks !== "string") {
       errors.push({
         field: "marks",
-        code: "required",
-        message: "Marks is required.",
-        suggestion: "Provide a positive whole number between 1 and 10000.",
+        code: "invalid_marks",
+        message: "Marks must be a positive whole number between 1 and 10000.",
+        suggestion: "Enter an integer greater than 0 (for example, 2 or 5).",
       });
     } else if (marks === null || marks <= 0 || marks > 10000) {
       errors.push({
@@ -688,7 +969,15 @@ export function validateQuestionImportRecords(input: {
         });
       } else {
         markingGuidelines = rawGuidelines.trim();
-        if (markingGuidelines.length > 8000) {
+        if (containsNulChar(markingGuidelines)) {
+          errors.push({
+            field: "markingGuidelines",
+            code: "invalid_null_character",
+            message: "Marking guidelines must not contain NUL characters.",
+            suggestion:
+              "Remove NUL (\\u0000) control characters from marking guidelines.",
+          });
+        } else if (markingGuidelines.length > 8000) {
           errors.push({
             field: "markingGuidelines",
             code: "too_long",
@@ -760,8 +1049,18 @@ export function validateQuestionImportRecords(input: {
       const seenResolvedIds = new Set<string>();
 
       for (const ref of correctRefs) {
-        const matched = resolveCorrectOptionRef(ref, options);
-        if (!matched) {
+        const resolution = resolveCorrectOptionRef(ref, options);
+        if (resolution.kind === "ambiguous") {
+          errors.push({
+            field: "correctOptions",
+            code: "ambiguous_correct_option",
+            message: `Correct option "${ref}" ambiguously matches one option by letter and a different option by text.`,
+            suggestion:
+              "Use distinct option IDs or non-overlapping option labels and text.",
+          });
+          continue;
+        }
+        if (resolution.kind === "not_found") {
           errors.push({
             field: "correctOptions",
             code: "unknown_correct_option",
@@ -772,6 +1071,7 @@ export function validateQuestionImportRecords(input: {
           });
           continue;
         }
+        const matched = resolution.option;
         if (seenResolvedIds.has(matched.id)) {
           errors.push({
             field: "correctOptions",
@@ -785,7 +1085,15 @@ export function validateQuestionImportRecords(input: {
         resolvedIds.push(matched.id);
       }
 
-      if (validType === "SINGLE_CHOICE" && correctRefs.length === 0) {
+      const hasCorrectOptionErrors = errors.some(
+        (issue) => issue.field === "correctOptions",
+      );
+
+      if (
+        validType === "SINGLE_CHOICE" &&
+        correctRefs.length === 0 &&
+        !hasCorrectOptionErrors
+      ) {
         errors.push({
           field: "correctOptions",
           code: "missing_correct_option",
@@ -803,7 +1111,11 @@ export function validateQuestionImportRecords(input: {
           suggestion:
             "Specify exactly one correct option, or change the type to MULTIPLE_SELECT.",
         });
-      } else if (validType === "MULTIPLE_SELECT" && correctRefs.length === 0) {
+      } else if (
+        validType === "MULTIPLE_SELECT" &&
+        correctRefs.length === 0 &&
+        !hasCorrectOptionErrors
+      ) {
         errors.push({
           field: "correctOptions",
           code: "missing_correct_option",
@@ -882,10 +1194,16 @@ export function validateQuestionImportRecords(input: {
       continue;
     }
 
-    const fingerprint = questionFingerprint(
-      validatedInput.type,
-      validatedInput.prompt,
-    );
+    const fingerprint = questionFingerprint({
+      type: validatedInput.type,
+      prompt: validatedInput.prompt,
+      category: validatedInput.category,
+      difficulty: validatedInput.difficulty,
+      marks: validatedInput.marks,
+      options: validatedInput.options,
+      answerKey: validatedInput.answerKey,
+      markingGuidelines: validatedInput.markingGuidelines,
+    });
     const firstRow = seenInFile.get(fingerprint);
     if (firstRow !== undefined) {
       results.push({
@@ -969,6 +1287,16 @@ export function validateCandidateImportRecords(input: {
   const results: ValidatedCandidateRow[] = [];
   const seenCandidateIds = new Map<string, number>();
   const seenEmails = new Map<string, number>();
+  const normalizedTargetExamId = input.targetExaminationId.toLowerCase();
+
+  // Ensure UUID lookups are case-insensitive regardless of caller map casing
+  const normalizedCandidatesById = new Map<string, ExistingCandidateAccount>();
+  for (const [key, account] of input.candidatesById.entries()) {
+    normalizedCandidatesById.set(key.toLowerCase(), account);
+  }
+  const normalizedEnrolledIds = new Set<string>(
+    Array.from(input.enrolledCandidateIds, (id) => id.toLowerCase()),
+  );
 
   for (const record of input.records) {
     const errors: ImportFieldError[] = [];
@@ -1002,34 +1330,43 @@ export function validateCandidateImportRecords(input: {
     errors.push(...detectForbiddenCredentialFields(record.raw));
 
     const fields = buildNormalizedFieldMap(record.raw);
-    const rawName = getFieldValue(fields, [
+    const rawName = getFieldValue(
+      fields,
+      ["name", "candidate_name", "candidateName", "full_name", "fullName"],
       "name",
-      "candidate_name",
-      "candidateName",
-      "full_name",
-      "fullName",
-    ]);
-    const rawEmail = getFieldValue(fields, [
+      errors,
+    );
+    const rawEmail = getFieldValue(
+      fields,
+      [
+        "email",
+        "candidate_email",
+        "candidateEmail",
+        "email_address",
+        "emailAddress",
+      ],
       "email",
-      "candidate_email",
-      "candidateEmail",
-      "email_address",
-      "emailAddress",
-    ]);
-    const rawCandidateId = getFieldValue(fields, [
-      "candidate_id",
+      errors,
+    );
+    const rawCandidateId = getFieldValue(
+      fields,
+      [
+        "candidate_id",
+        "candidateId",
+        "account_id",
+        "accountId",
+        "user_id",
+        "userId",
+      ],
       "candidateId",
-      "account_id",
-      "accountId",
-      "user_id",
-      "userId",
-    ]);
-    const rawExaminationId = getFieldValue(fields, [
-      "examination_id",
+      errors,
+    );
+    const rawExaminationId = getFieldValue(
+      fields,
+      ["examination_id", "examinationId", "exam_id", "examId"],
       "examinationId",
-      "exam_id",
-      "examId",
-    ]);
+      errors,
+    );
 
     let name = "";
     if (rawName !== undefined) {
@@ -1042,7 +1379,14 @@ export function validateCandidateImportRecords(input: {
         });
       } else {
         name = rawName.trim();
-        if (name.length > 160) {
+        if (containsNulChar(name)) {
+          errors.push({
+            field: "name",
+            code: "invalid_null_character",
+            message: "Candidate name must not contain NUL characters.",
+            suggestion: "Remove NUL (\\u0000) control characters from name.",
+          });
+        } else if (name.length > 160) {
           errors.push({
             field: "name",
             code: "name_too_long",
@@ -1055,18 +1399,27 @@ export function validateCandidateImportRecords(input: {
 
     let normalizedEmail = "";
     if (rawEmail === undefined) {
-      errors.push({
-        field: "email",
-        code: "required",
-        message: "Candidate email address is required.",
-        suggestion: "Provide a valid candidate email address for this row.",
-      });
+      if (!errors.some((e) => e.field === "email")) {
+        errors.push({
+          field: "email",
+          code: "required",
+          message: "Candidate email address is required.",
+          suggestion: "Provide a valid candidate email address for this row.",
+        });
+      }
     } else if (typeof rawEmail !== "string") {
       errors.push({
         field: "email",
         code: "invalid_email",
         message: "Candidate email address must be a text string.",
         suggestion: "Enter a valid email address (for example, ada@example.edu).",
+      });
+    } else if (containsNulChar(rawEmail)) {
+      errors.push({
+        field: "email",
+        code: "invalid_null_character",
+        message: "Candidate email must not contain NUL characters.",
+        suggestion: "Remove NUL (\\u0000) control characters from email.",
       });
     } else {
       const parsedEmail = candidateEmailSchema.safeParse(rawEmail);
@@ -1076,7 +1429,8 @@ export function validateCandidateImportRecords(input: {
           field: "email",
           code: "invalid_email",
           message: `"${rawEmail.trim()}" is not a valid email address.`,
-          suggestion: "Correct the email format (for example, candidate@institution.edu).",
+          suggestion:
+            "Correct the email format (for example, candidate@institution.edu).",
         });
       } else {
         normalizedEmail = parsedEmail.data.toLowerCase();
@@ -1104,29 +1458,37 @@ export function validateCandidateImportRecords(input: {
               "Use a valid UUID from user management or leave candidate_id blank to match by email.",
           });
         } else {
-          providedCandidateId = trimmedId;
+          providedCandidateId = trimmedId.toLowerCase();
         }
       }
     }
 
     if (rawExaminationId !== undefined) {
-      const trimmedExamId =
-        typeof rawExaminationId === "string" ? rawExaminationId.trim() : "";
-      if (!uuidSchema.safeParse(trimmedExamId).success) {
+      if (typeof rawExaminationId !== "string") {
         errors.push({
           field: "examinationId",
           code: "invalid_examination_id",
-          message: "Row examination identifier is not a valid UUID.",
+          message: "Row examination identifier must be a valid UUID string.",
           suggestion: `Set examination_id to "${input.targetExaminationId}" or omit the column to use the selected examination.`,
         });
-      } else if (trimmedExamId !== input.targetExaminationId) {
-        errors.push({
-          field: "examinationId",
-          code: "examination_mismatch",
-          message: `Row targets examination "${trimmedExamId}", which does not match the selected examination.`,
-          suggestion:
-            "Ensure every row matches the target examination or remove mismatched rows.",
-        });
+      } else {
+        const trimmedExamId = rawExaminationId.trim();
+        if (!uuidSchema.safeParse(trimmedExamId).success) {
+          errors.push({
+            field: "examinationId",
+            code: "invalid_examination_id",
+            message: "Row examination identifier is not a valid UUID.",
+            suggestion: `Set examination_id to "${input.targetExaminationId}" or omit the column to use the selected examination.`,
+          });
+        } else if (trimmedExamId.toLowerCase() !== normalizedTargetExamId) {
+          errors.push({
+            field: "examinationId",
+            code: "examination_mismatch",
+            message: `Row targets examination "${trimmedExamId}", which does not match the selected examination.`,
+            suggestion:
+              "Ensure every row matches the target examination or remove mismatched rows.",
+          });
+        }
       }
     }
 
@@ -1135,13 +1497,12 @@ export function validateCandidateImportRecords(input: {
     if (
       normalizedEmail &&
       !errors.some(
-        (issue) =>
-          issue.field === "email" || issue.field === "candidateId",
+        (issue) => issue.field === "email" || issue.field === "candidateId",
       )
     ) {
       const byEmail = input.candidatesByEmail.get(normalizedEmail) ?? null;
       const byId = providedCandidateId
-        ? input.candidatesById.get(providedCandidateId) ?? null
+        ? normalizedCandidatesById.get(providedCandidateId) ?? null
         : null;
 
       if (providedCandidateId) {
@@ -1153,7 +1514,7 @@ export function validateCandidateImportRecords(input: {
             suggestion:
               "Verify the candidate account UUID or ask an administrator to create the candidate account first.",
           });
-        } else if (!byEmail || byEmail.id !== byId.id) {
+        } else if (!byEmail || byEmail.id.toLowerCase() !== byId.id.toLowerCase()) {
           errors.push({
             field: "candidateId",
             code: "candidate_identity_mismatch",
@@ -1178,13 +1539,15 @@ export function validateCandidateImportRecords(input: {
     }
 
     const alreadyEnrolled = matchedAccount
-      ? input.enrolledCandidateIds.has(matchedAccount.id)
+      ? normalizedEnrolledIds.has(matchedAccount.id.toLowerCase())
       : false;
 
     const details: CandidatePreviewDetails = {
       kind: "CANDIDATES",
       name,
-      email: normalizedEmail || (typeof rawEmail === "string" ? rawEmail.trim() : ""),
+      email:
+        normalizedEmail ||
+        (typeof rawEmail === "string" ? rawEmail.trim() : ""),
       candidateId: matchedAccount?.id ?? providedCandidateId,
       accountMatched: matchedAccount !== null,
       alreadyEnrolled,
@@ -1205,8 +1568,9 @@ export function validateCandidateImportRecords(input: {
       continue;
     }
 
-    const duplicateByIdRow = seenCandidateIds.get(matchedAccount.id);
-    const duplicateByEmailRow = seenEmails.get(matchedAccount.email);
+    const normalizedMatchedId = matchedAccount.id.toLowerCase();
+    const duplicateByIdRow = seenCandidateIds.get(normalizedMatchedId);
+    const duplicateByEmailRow = seenEmails.get(matchedAccount.email.toLowerCase());
     const firstRow = duplicateByIdRow ?? duplicateByEmailRow;
 
     if (firstRow !== undefined) {
@@ -1232,8 +1596,8 @@ export function validateCandidateImportRecords(input: {
       continue;
     }
 
-    seenCandidateIds.set(matchedAccount.id, record.rowNumber);
-    seenEmails.set(matchedAccount.email, record.rowNumber);
+    seenCandidateIds.set(normalizedMatchedId, record.rowNumber);
+    seenEmails.set(matchedAccount.email.toLowerCase(), record.rowNumber);
 
     if (alreadyEnrolled) {
       results.push({
@@ -1336,62 +1700,65 @@ export function buildImportTemplate(
 ): { filename: string; contentType: string; content: string } {
   if (importType === "QUESTIONS") {
     if (format === "CSV") {
-      const content = Papa.unparse({
-        fields: [
-          "type",
-          "prompt",
-          "category",
-          "difficulty",
-          "marks",
-          "option_a",
-          "option_b",
-          "option_c",
-          "option_d",
-          "correct_options",
-          "marking_guidelines",
-        ],
-        data: [
-          [
-            "SINGLE_CHOICE",
-            "Which HTTP status code indicates that a request requires authentication?",
-            "Web Fundamentals",
-            "EASY",
-            "2",
-            "401 Unauthorized",
-            "403 Forbidden",
-            "404 Not Found",
-            "409 Conflict",
-            "A",
-            "",
+      const content = Papa.unparse(
+        {
+          fields: [
+            "type",
+            "prompt",
+            "category",
+            "difficulty",
+            "marks",
+            "option_a",
+            "option_b",
+            "option_c",
+            "option_d",
+            "correct_options",
+            "marking_guidelines",
           ],
-          [
-            "MULTIPLE_SELECT",
-            "Select all properties guaranteed by ACID database transactions.",
-            "Databases",
-            "MEDIUM",
-            "4",
-            "Atomicity",
-            "Consistency",
-            "Eventual Consistency",
-            "Durability",
-            "A;B;D",
-            "",
+          data: [
+            [
+              "SINGLE_CHOICE",
+              "Which HTTP status code indicates that a request requires authentication?",
+              "Web Fundamentals",
+              "EASY",
+              "2",
+              "401 Unauthorized",
+              "403 Forbidden",
+              "404 Not Found",
+              "409 Conflict",
+              "A",
+              "",
+            ],
+            [
+              "MULTIPLE_SELECT",
+              "Select all properties guaranteed by ACID database transactions.",
+              "Databases",
+              "MEDIUM",
+              "4",
+              "Atomicity",
+              "Consistency",
+              "Eventual Consistency",
+              "Durability",
+              "A;B;D",
+              "",
+            ],
+            [
+              "WRITTEN_RESPONSE",
+              "Explain why an online examination server must enforce attempt deadlines independently of the client browser timer.",
+              "System Design",
+              "HARD",
+              "10",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "Award 4 marks for clock-tampering risk, 3 marks for disconnection handling, and 3 marks for transactional finality.",
+            ],
           ],
-          [
-            "WRITTEN_RESPONSE",
-            "Explain why an online examination server must enforce attempt deadlines independently of the client browser timer.",
-            "System Design",
-            "HARD",
-            "10",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "Award 4 marks for clock-tampering risk, 3 marks for disconnection handling, and 3 marks for transactional finality.",
-          ],
-        ],
-      }, { newline: "\n" });
+        },
+        { newline: "\n" },
+      );
       return {
         filename: "evalify-questions-template.csv",
         contentType: "text/csv; charset=utf-8",

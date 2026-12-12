@@ -30,6 +30,8 @@ export default async function ExaminationPage({ params }: PageProps) {
     listQuestionBank(user.id),
   ]);
   if (!examination) notFound();
+  const isMutableForImports =
+    examination.status !== "COMPLETED" && examination.closesAt > new Date();
 
   return (
     <AppShell user={user}>
@@ -89,7 +91,7 @@ export default async function ExaminationPage({ params }: PageProps) {
                 Open monitoring
               </Link>
             ) : null}
-            {examination.availability !== "completed" ? (
+            {isMutableForImports ? (
               <>
                 <Link
                   className="inline-flex min-h-11 items-center border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"

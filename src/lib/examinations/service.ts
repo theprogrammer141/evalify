@@ -1,6 +1,7 @@
 import {
   and,
   asc,
+  count,
   desc,
   eq,
   ilike,
@@ -99,37 +100,41 @@ export async function listExaminations(examinerId: string) {
   if (rows.length === 0) return [];
 
   const ids = rows.map((row) => row.id);
-  const [assignedQuestions, enrollments] = await Promise.all([
+  const [questionCounts, enrollmentCounts] = await Promise.all([
     db
       .select({
         examinationId: examinationQuestions.examinationId,
-        id: examinationQuestions.id,
+        total: count(examinationQuestions.id),
       })
       .from(examinationQuestions)
-      .where(inArray(examinationQuestions.examinationId, ids)),
+      .where(inArray(examinationQuestions.examinationId, ids))
+      .groupBy(examinationQuestions.examinationId),
     db
-      .select({ examinationId: examinationEnrollments.examinationId })
+      .select({
+        examinationId: examinationEnrollments.examinationId,
+        total: count(examinationEnrollments.id),
+      })
       .from(examinationEnrollments)
-      .where(inArray(examinationEnrollments.examinationId, ids)),
+      .where(inArray(examinationEnrollments.examinationId, ids))
+      .groupBy(examinationEnrollments.examinationId),
   ]);
+  const questionCountByExam = new Map(
+    questionCounts.map((item) => [item.examinationId, Number(item.total)]),
+  );
+  const enrollmentCountByExam = new Map(
+    enrollmentCounts.map((item) => [item.examinationId, Number(item.total)]),
+  );
   const now = new Date();
 
-  return rows.map((row) => {
-    const examQuestions = assignedQuestions.filter(
-      (item) => item.examinationId === row.id,
-    );
-    return {
-      ...row,
-      startsAt: row.opensAt,
-      endsAt: row.closesAt,
-      availability: examinationState(row, now),
-      questionCount: examQuestions.length,
-      candidateCount: enrollments.filter(
-        (item) => item.examinationId === row.id,
-      ).length,
-      totalMarks: row.totalMarks,
-    };
-  });
+  return rows.map((row) => ({
+    ...row,
+    startsAt: row.opensAt,
+    endsAt: row.closesAt,
+    availability: examinationState(row, now),
+    questionCount: questionCountByExam.get(row.id) ?? 0,
+    candidateCount: enrollmentCountByExam.get(row.id) ?? 0,
+    totalMarks: row.totalMarks,
+  }));
 }
 
 export async function getExaminerExamination(

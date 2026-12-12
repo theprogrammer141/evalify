@@ -146,6 +146,7 @@ test("bulk import service: preview, atomic commit, retry idempotency, ownership,
     assert.equal(questionsAfterPreview.length, 0);
 
     // 4. All-or-nothing rule: file with 1 valid + 1 invalid question commits 0 questions & records REJECTED history
+    const sensitiveSentinel = "SECRET-CELL-VALUE-991";
     const mixedJson = JSON.stringify([
       {
         type: "WRITTEN_RESPONSE",
@@ -161,7 +162,7 @@ test("bulk import service: preview, atomic commit, retry idempotency, ownership,
         difficulty: "EASY",
         marks: 2,
         options: ["Only one option"],
-        correctOptions: ["Z"],
+        correctOptions: [sensitiveSentinel],
       },
     ]);
     const rejectedCommit = await commitBulkImport({
@@ -177,6 +178,27 @@ test("bulk import service: preview, atomic commit, retry idempotency, ownership,
     assert.equal(rejectedCommit.importJob.outcome, "REJECTED");
     assert.equal(rejectedCommit.importJob.successfulRecords, 0);
     assert.equal(rejectedCommit.importJob.invalidRecords, 1);
+
+    // Persisted audit errorSample must retain row/field/code without storing raw cell values
+    assert.ok(rejectedCommit.importJob.summary.errorSample.length > 0);
+    for (const item of rejectedCommit.importJob.summary.errorSample) {
+      assert.ok(item.code);
+      assert.equal(item.message.includes(sensitiveSentinel), false);
+    }
+
+    // Replaying a rejected job must still report committed: false
+    const replayedRejected = await commitBulkImport({
+      examinerId: examinerAId,
+      importType: "QUESTIONS",
+      examinationId: examAId,
+      assignToExamination: true,
+      idempotencyKey: `reject-key-${runId}`,
+      bytes: encoder.encode(mixedJson),
+      filename: "mixed-invalid.json",
+    });
+    assert.equal(replayedRejected.replayed, true);
+    assert.equal(replayedRejected.committed, false);
+    assert.equal(replayedRejected.importJob.outcome, "REJECTED");
 
     const questionsAfterReject = await db
       .select({ id: questions.id })
@@ -268,12 +290,44 @@ test("bulk import service: preview, atomic commit, retry idempotency, ownership,
     assert.equal(candPreviewReject.existingDuplicateRecords, 1);
 
     // Under explicit SKIP_EXISTING policy, enrolls cand2 and skips cand1 without creating attempts
+    const candPreviewSkip = await previewBulkImport({
+      examinerId: examinerAId,
+      importType: "CANDIDATES",
+      examinationId: examAId,
+      duplicatePolicy: "SKIP_EXISTING",
+      bytes: encoder.encode(candCsv),
+      filename: "roster.csv",
+    });
+    assert.equal(candPreviewSkip.canCommit, true);
+
+    // Mismatched previewStateHash must be rejected with 409 payload_changed before writing
+    await assert.rejects(
+      () =>
+        commitBulkImport({
+          examinerId: examinerAId,
+          importType: "CANDIDATES",
+          examinationId: examAId,
+          duplicatePolicy: "SKIP_EXISTING",
+          idempotencyKey: `drift-cand-${runId}`,
+          expectedPayloadHash: candPreviewSkip.payloadHash,
+          expectedPreviewStateHash: "0".repeat(64),
+          bytes: encoder.encode(candCsv),
+          filename: "roster.csv",
+        }),
+      (error: unknown) =>
+        error instanceof ImportServiceError &&
+        error.code === "payload_changed" &&
+        error.status === 409,
+    );
+
     const candCommit = await commitBulkImport({
       examinerId: examinerAId,
       importType: "CANDIDATES",
       examinationId: examAId,
       duplicatePolicy: "SKIP_EXISTING",
       idempotencyKey: `commit-cand-${runId}`,
+      expectedPayloadHash: candPreviewSkip.payloadHash,
+      expectedPreviewStateHash: candPreviewSkip.previewStateHash,
       bytes: encoder.encode(candCsv),
       filename: "roster.csv",
     });

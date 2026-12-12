@@ -53,13 +53,17 @@ const REJECTED_EXTENSIONS = new Set([
   ".docx",
 ]);
 
-export function sanitizeFilename(filename: string | undefined | null): string {
+function cleanFilenameBasename(filename: string | undefined | null): string {
   const raw = (filename ?? "").trim();
   const base = raw.split(/[\\/]/).pop() ?? "";
-  const cleaned = base
+  return base
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function sanitizeFilename(filename: string | undefined | null): string {
+  const cleaned = cleanFilenameBasename(filename);
   if (!cleaned) return "import-file";
   return cleaned.slice(0, 255);
 }
@@ -184,10 +188,83 @@ function decodeUtf8Bytes(bytes: Uint8Array): string {
   }
 }
 
+function computeCsvDataStartLines(text: string): number[] {
+  const startLines: number[] = [];
+  let line = 1;
+  let recordStartLine = 1;
+  let inQuotes = false;
+  let atFieldStart = true;
+  let hasNonWhitespace = false;
+  let seenHeader = false;
+
+  const finalizeRecord = () => {
+    if (hasNonWhitespace) {
+      if (!seenHeader) {
+        seenHeader = true;
+      } else {
+        startLines.push(recordStartLine);
+      }
+    }
+    hasNonWhitespace = false;
+    atFieldStart = true;
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+
+    if (!hasNonWhitespace && ch !== "\n" && ch !== " " && ch !== "\t") {
+      recordStartLine = line;
+    }
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else if (ch === "\n") {
+        line += 1;
+      }
+      hasNonWhitespace = true;
+      continue;
+    }
+
+    if (ch === '"' && atFieldStart) {
+      inQuotes = true;
+      hasNonWhitespace = true;
+      atFieldStart = false;
+      continue;
+    }
+
+    if (ch === "\n") {
+      finalizeRecord();
+      line += 1;
+      recordStartLine = line;
+      continue;
+    }
+
+    if (ch === ",") {
+      hasNonWhitespace = true;
+      atFieldStart = true;
+      continue;
+    }
+
+    if (ch !== " " && ch !== "\t") {
+      hasNonWhitespace = true;
+      atFieldStart = false;
+    }
+  }
+
+  finalizeRecord();
+  return startLines;
+}
+
 function parseCsvRecords(text: string): ParsedSourceRecord[] {
   const seenHeaders = new Set<string>();
   const duplicateHeaders = new Set<string>();
   const emptyHeaderIndexes: number[] = [];
+  const dataStartLines = computeCsvDataStartLines(text);
 
   const parsed = Papa.parse<Record<string, unknown>>(text, {
     header: true,
@@ -240,7 +317,9 @@ function parseCsvRecords(text: string): ParsedSourceRecord[] {
   if (blockingErrors.length > 0) {
     const first = blockingErrors[0];
     const lineInfo =
-      typeof first.row === "number" ? ` at row ${first.row + 2}` : "";
+      typeof first.row === "number"
+        ? ` at row ${dataStartLines[first.row] ?? first.row + 2}`
+        : "";
     throw new ImportParseError(
       "malformed_file",
       `Malformed CSV${lineInfo}: ${first.message}.`,
@@ -265,7 +344,7 @@ function parseCsvRecords(text: string): ParsedSourceRecord[] {
   }
 
   return parsed.data.map((row, index) => ({
-    rowNumber: index + 2,
+    rowNumber: dataStartLines[index] ?? index + 2,
     raw: sanitizeRecordObject(row),
   }));
 }
@@ -347,8 +426,12 @@ export function parseImportFile(input: {
   mimeType?: string | null;
   importType: BulkImportType;
 }): ParsedImportFile {
+  const cleanedBasename = cleanFilenameBasename(input.filename);
   const originalFilename = sanitizeFilename(input.filename);
-  const format = detectImportFormat(originalFilename, input.mimeType);
+  const format = detectImportFormat(
+    cleanedBasename || originalFilename,
+    input.mimeType,
+  );
   const normalizedText = decodeUtf8Bytes(input.bytes);
   const records =
     format === "CSV"

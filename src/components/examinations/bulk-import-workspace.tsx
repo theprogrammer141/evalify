@@ -45,11 +45,31 @@ export type ImportableExamination = {
   title: string;
   status: "DRAFT" | "PUBLISHED" | "COMPLETED";
   availability: "draft" | "upcoming" | "ongoing" | "completed";
+  closesAt: string;
   questionCount: number;
   candidateCount: number;
 };
 
 type RowFilter = "ALL" | ImportRowStatus;
+
+function isExaminationMutable(exam: ImportableExamination, nowMs: number) {
+  return (
+    exam.status !== "COMPLETED" && new Date(exam.closesAt).getTime() > nowMs
+  );
+}
+
+function isBankOnlyHistoryItem(item: BulkImportHistoryItem) {
+  return (
+    item.importType === "QUESTIONS" &&
+    (item.examinationId === null || item.summary.assignedToExamination === false)
+  );
+}
+
+function defaultRowFilter(nextPreview: BulkImportPreview): RowFilter {
+  if (nextPreview.invalidRecords > 0) return "INVALID";
+  if (nextPreview.duplicateRecords > 0) return "DUPLICATE";
+  return "ALL";
+}
 
 function formatUtcTimestamp(value: string) {
   return new Intl.DateTimeFormat("en", {
@@ -77,26 +97,22 @@ function outcomePresentation(outcome: BulkImportOutcome) {
     case "COMPLETED":
       return {
         label: "Committed",
-        className:
-          "border-success/35 bg-success/10 text-success",
+        className: "border-success/35 bg-success/10 text-success",
       };
     case "COMPLETED_WITH_SKIPS":
       return {
         label: "Committed (skipped existing)",
-        className:
-          "border-primary/35 bg-primary/10 text-primary",
+        className: "border-primary/35 bg-primary/10 text-primary",
       };
     case "REJECTED":
       return {
         label: "Rejected",
-        className:
-          "border-destructive/35 bg-destructive/10 text-destructive",
+        className: "border-destructive/35 bg-destructive/10 text-destructive",
       };
     case "FAILED":
       return {
         label: "Failed",
-        className:
-          "border-destructive/35 bg-destructive/10 text-destructive",
+        className: "border-destructive/35 bg-destructive/10 text-destructive",
       };
   }
 }
@@ -109,24 +125,30 @@ export function BulkImportWorkspace({
   initialHistory,
   initialExaminationId,
   initialType,
+  unavailableLinkedExamTitle = null,
 }: {
   examinations: ImportableExamination[];
   initialHistory: BulkImportHistoryItem[];
   initialExaminationId: string | null;
   initialType: BulkImportType;
+  unavailableLinkedExamTitle?: string | null;
 }) {
   const router = useRouter();
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const stagingRevisionRef = useRef(0);
+  const historyFetchRevisionRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
 
+  const [mountedNowMs] = useState(() => Date.now());
   const mutableExaminations = useMemo(
     () =>
-      examinations.filter(
-        (exam) => exam.status !== "COMPLETED" && exam.availability !== "completed",
-      ),
-    [examinations],
+      examinations.filter((exam) => isExaminationMutable(exam, mountedNowMs)),
+    [examinations, mountedNowMs],
   );
 
+  // Preserve valid linked examination; if the linked exam is unavailable, do NOT
+  // silently fall back to another examination.
   const defaultExamId = useMemo(() => {
     if (
       initialExaminationId &&
@@ -134,13 +156,26 @@ export function BulkImportWorkspace({
     ) {
       return initialExaminationId;
     }
+    if (unavailableLinkedExamTitle) {
+      return "";
+    }
     return initialType === "CANDIDATES"
       ? (mutableExaminations[0]?.id ?? "")
       : "";
-  }, [initialExaminationId, initialType, mutableExaminations]);
+  }, [
+    initialExaminationId,
+    initialType,
+    mutableExaminations,
+    unavailableLinkedExamTitle,
+  ]);
 
   const [importType, setImportType] = useState<BulkImportType>(initialType);
   const [examinationId, setExaminationId] = useState<string>(defaultExamId);
+  const [linkedExamWarning, setLinkedExamWarning] = useState<string | null>(
+    unavailableLinkedExamTitle
+      ? `"${unavailableLinkedExamTitle}" is closed or unavailable for new imports. Select another destination before uploading.`
+      : null,
+  );
   const [assignToExamination, setAssignToExamination] = useState<boolean>(
     Boolean(defaultExamId),
   );
@@ -151,6 +186,7 @@ export function BulkImportWorkspace({
 
   const [preview, setPreview] = useState<BulkImportPreview | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
+  const [unknownCommitOutcome, setUnknownCommitOutcome] = useState(false);
   const [rowFilter, setRowFilter] = useState<RowFilter>("ALL");
 
   const [previewPending, setPreviewPending] = useState(false);
@@ -160,7 +196,13 @@ export function BulkImportWorkspace({
     useState<BulkImportCommitResult | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
 
-  const [history, setHistory] = useState<BulkImportHistoryItem[]>(initialHistory);
+  const [recentHistory, setRecentHistory] =
+    useState<BulkImportHistoryItem[]>(initialHistory);
+  const [examFilteredHistory, setExamFilteredHistory] = useState<
+    BulkImportHistoryItem[] | null
+  >(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [historyExamFilter, setHistoryExamFilter] = useState<string>("ALL");
 
   const selectedExamination = useMemo(
@@ -174,23 +216,76 @@ export function BulkImportWorkspace({
     return preview.rows.filter((row) => row.status === rowFilter);
   }, [preview, rowFilter]);
 
-  const filteredHistory = useMemo(() => {
-    if (historyExamFilter === "ALL") return history;
-    if (historyExamFilter === "BANK_ONLY") {
-      return history.filter((item) => item.examinationId === null);
-    }
-    return history.filter((item) => item.examinationId === historyExamFilter);
-  }, [history, historyExamFilter]);
+  function handleHistoryFilterChange(nextFilter: string) {
+    setHistoryExamFilter(nextFilter);
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
+    historyFetchRevisionRef.current += 1;
+    const requestRevision = historyFetchRevisionRef.current;
 
-  const currentStage = lastCommitResult?.committed
-    ? 3
-    : preview
-      ? 2
-      : 1;
+    if (nextFilter === "ALL" || nextFilter === "BANK_ONLY") {
+      setExamFilteredHistory(null);
+      setHistoryLoading(false);
+      setHistoryError("");
+      return;
+    }
+
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    setHistoryLoading(true);
+    setHistoryError("");
+
+    fetch(
+      `/api/v1/examiner/imports?examinationId=${encodeURIComponent(nextFilter)}`,
+      { signal: controller.signal },
+    )
+      .then(async (response) => {
+        const body = await response.json().catch(() => null);
+        if (historyFetchRevisionRef.current !== requestRevision) return;
+        if (!response.ok || !Array.isArray(body?.imports)) {
+          setHistoryError("Could not load history for this examination.");
+          setExamFilteredHistory([]);
+          return;
+        }
+        setExamFilteredHistory(body.imports as BulkImportHistoryItem[]);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          return;
+        }
+        if (historyFetchRevisionRef.current !== requestRevision) return;
+        setHistoryError("Could not load history for this examination.");
+      })
+      .finally(() => {
+        if (historyFetchRevisionRef.current === requestRevision) {
+          setHistoryLoading(false);
+        }
+      });
+  }
+
+  const filteredHistory = useMemo(() => {
+    if (historyExamFilter === "ALL") return recentHistory;
+    if (historyExamFilter === "BANK_ONLY") {
+      return recentHistory.filter(isBankOnlyHistoryItem);
+    }
+    return examFilteredHistory ?? [];
+  }, [recentHistory, examFilteredHistory, historyExamFilter]);
+
+  const currentStage = lastCommitResult?.committed ? 3 : preview ? 2 : 1;
+  const canConfirmCommit =
+    Boolean(preview?.canCommit) &&
+    !previewPending &&
+    !commitPending &&
+    Boolean(selectedFile) &&
+    Boolean(idempotencyKey);
 
   function invalidatePreview() {
+    stagingRevisionRef.current += 1;
+    setPreviewPending(false);
+    setConfirmOpen(false);
     setPreview(null);
     setIdempotencyKey(null);
+    setUnknownCommitOutcome(false);
     setLastCommitResult(null);
     setErrorMessage("");
     setRowFilter("ALL");
@@ -199,7 +294,11 @@ export function BulkImportWorkspace({
   function switchImportType(nextType: BulkImportType) {
     setImportType(nextType);
     invalidatePreview();
-    if (nextType === "CANDIDATES" && !examinationId) {
+    if (
+      nextType === "CANDIDATES" &&
+      !examinationId &&
+      !linkedExamWarning
+    ) {
       setExaminationId(mutableExaminations[0]?.id ?? "");
     }
   }
@@ -221,6 +320,7 @@ export function BulkImportWorkspace({
   function buildFormData(extra?: {
     idempotencyKey?: string;
     expectedPayloadHash?: string;
+    expectedPreviewStateHash?: string;
   }) {
     const formData = new FormData();
     if (selectedFile) {
@@ -243,6 +343,12 @@ export function BulkImportWorkspace({
     if (extra?.expectedPayloadHash) {
       formData.append("expectedPayloadHash", extra.expectedPayloadHash);
     }
+    if (extra?.expectedPreviewStateHash) {
+      formData.append(
+        "expectedPreviewStateHash",
+        extra.expectedPreviewStateHash,
+      );
+    }
     return formData;
   }
 
@@ -250,6 +356,7 @@ export function BulkImportWorkspace({
     event.preventDefault();
     setErrorMessage("");
     setLastCommitResult(null);
+    setConfirmOpen(false);
 
     if (!selectedFile) {
       setErrorMessage("Select a .csv or .json file before running validation.");
@@ -257,11 +364,13 @@ export function BulkImportWorkspace({
     }
     if (importType === "CANDIDATES" && !examinationId) {
       setErrorMessage(
-        "Select an active or draft examination to enroll candidates into.",
+        "Select an open or draft examination to enroll candidates into.",
       );
       return;
     }
 
+    const requestRevision = stagingRevisionRef.current;
+    const preservePendingKey = unknownCommitOutcome && Boolean(idempotencyKey);
     setPreviewPending(true);
     try {
       const response = await fetch("/api/v1/examiner/imports/preview", {
@@ -270,9 +379,15 @@ export function BulkImportWorkspace({
       });
       const body = await response.json().catch(() => null);
 
+      if (stagingRevisionRef.current !== requestRevision) {
+        return;
+      }
+
       if (!response.ok || !body?.preview) {
         setPreview(null);
-        setIdempotencyKey(null);
+        if (!preservePendingKey) {
+          setIdempotencyKey(null);
+        }
         setErrorMessage(
           body?.message ??
             "The uploaded file could not be validated. Check the file format and try again.",
@@ -282,25 +397,55 @@ export function BulkImportWorkspace({
 
       const nextPreview = body.preview as BulkImportPreview;
       setPreview(nextPreview);
-      setIdempotencyKey(crypto.randomUUID());
-      setRowFilter(
-        nextPreview.invalidRecords > 0
-          ? "INVALID"
-          : nextPreview.duplicateRecords > 0
-            ? "DUPLICATE"
-            : "ALL",
-      );
+      if (!preservePendingKey) {
+        setIdempotencyKey(crypto.randomUUID());
+      }
+      setRowFilter(defaultRowFilter(nextPreview));
     } catch {
+      if (stagingRevisionRef.current !== requestRevision) {
+        return;
+      }
       setErrorMessage(
         "Could not reach the validation service. Check your connection and try again.",
       );
     } finally {
-      setPreviewPending(false);
+      if (stagingRevisionRef.current === requestRevision) {
+        setPreviewPending(false);
+      }
+    }
+  }
+
+  function recordJobInHistory(recordedJob: BulkImportHistoryItem) {
+    setRecentHistory((current) => [
+      recordedJob,
+      ...current.filter((item) => item.id !== recordedJob.id),
+    ]);
+    if (
+      historyExamFilter !== "ALL" &&
+      historyExamFilter !== "BANK_ONLY" &&
+      recordedJob.examinationId === historyExamFilter
+    ) {
+      setExamFilteredHistory((current) =>
+        current
+          ? [
+              recordedJob,
+              ...current.filter((item) => item.id !== recordedJob.id),
+            ]
+          : [recordedJob],
+      );
     }
   }
 
   async function executeCommit() {
-    if (!preview || !selectedFile || !idempotencyKey) return;
+    if (
+      previewPending ||
+      !preview?.canCommit ||
+      !selectedFile ||
+      !idempotencyKey
+    ) {
+      return;
+    }
+    const requestRevision = stagingRevisionRef.current;
     setCommitPending(true);
     setErrorMessage("");
 
@@ -310,32 +455,53 @@ export function BulkImportWorkspace({
         body: buildFormData({
           idempotencyKey,
           expectedPayloadHash: preview.payloadHash,
+          expectedPreviewStateHash: preview.previewStateHash,
         }),
       });
       const body = await response.json().catch(() => null);
 
+      if (stagingRevisionRef.current !== requestRevision) {
+        return;
+      }
+
       if (body?.importJob) {
-        const recordedJob = body.importJob as BulkImportHistoryItem;
-        setHistory((current) => [
-          recordedJob,
-          ...current.filter((item) => item.id !== recordedJob.id),
-        ]);
+        recordJobInHistory(body.importJob as BulkImportHistoryItem);
       }
 
       if (!response.ok) {
         setConfirmOpen(false);
+        const isConfirmedRejection =
+          body !== null &&
+          typeof body === "object" &&
+          typeof body.error === "string" &&
+          response.status >= 400 &&
+          response.status < 500;
+
         if (body?.preview) {
-          setPreview(body.preview as BulkImportPreview);
-          setRowFilter("INVALID");
+          const refreshedPreview = body.preview as BulkImportPreview;
+          setPreview(refreshedPreview);
+          setRowFilter(defaultRowFilter(refreshedPreview));
         }
-        setErrorMessage(
-          body?.message ??
-            "The import was rejected on the server. No records were saved.",
-        );
+
+        if (isConfirmedRejection) {
+          setUnknownCommitOutcome(false);
+          setErrorMessage(
+            typeof body.message === "string" && body.message
+              ? body.message
+              : "The import was rejected by the server. No records were saved.",
+          );
+        } else {
+          // Non-JSON error or 5xx: server may have committed the transaction
+          setUnknownCommitOutcome(true);
+          setErrorMessage(
+            "The server response could not be confirmed (the import may already have been processed). Retry with the same confirmation key to recover the recorded result without creating duplicates.",
+          );
+        }
         return;
       }
 
       const result = body as BulkImportCommitResult;
+      setUnknownCommitOutcome(false);
       setLastCommitResult(result);
       setConfirmOpen(false);
       router.refresh();
@@ -345,12 +511,18 @@ export function BulkImportWorkspace({
           : result.importJob.summary.message || "Bulk import committed.",
       );
     } catch {
+      if (stagingRevisionRef.current !== requestRevision) {
+        return;
+      }
       setConfirmOpen(false);
+      setUnknownCommitOutcome(true);
       setErrorMessage(
-        "The commit request was interrupted. You can retry safely without creating duplicate records.",
+        "The commit request was interrupted before confirmation arrived. Retry with the same confirmation key to recover the recorded result safely without creating duplicates.",
       );
     } finally {
-      setCommitPending(false);
+      if (stagingRevisionRef.current === requestRevision) {
+        setCommitPending(false);
+      }
     }
   }
 
@@ -498,6 +670,19 @@ export function BulkImportWorkspace({
           </div>
 
           <form className="space-y-6 p-5 sm:p-7" onSubmit={runPreview}>
+            {linkedExamWarning ? (
+              <div
+                className="flex items-start gap-3 border-l-2 border-warning bg-warning/10 px-4 py-3 text-sm text-foreground"
+                role="status"
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-warning"
+                />
+                <span>{linkedExamWarning}</span>
+              </div>
+            ) : null}
+
             {/* Target Examination & Policies */}
             <div className="grid gap-5 sm:grid-cols-2">
               <label className="block text-sm font-medium">
@@ -509,6 +694,9 @@ export function BulkImportWorkspace({
                   onChange={(event) => {
                     const nextId = event.target.value;
                     setExaminationId(nextId);
+                    if (nextId) {
+                      setLinkedExamWarning(null);
+                    }
                     if (importType === "QUESTIONS") {
                       setAssignToExamination(Boolean(nextId));
                     }
@@ -522,7 +710,11 @@ export function BulkImportWorkspace({
                       Question bank only (do not assign yet)
                     </option>
                   ) : mutableExaminations.length === 0 ? (
-                    <option value="">No open or draft examinations available</option>
+                    <option value="">
+                      No open or draft examinations available
+                    </option>
+                  ) : !examinationId ? (
+                    <option value="">Select an examination...</option>
                   ) : null}
                   {mutableExaminations.map((exam) => (
                     <option key={exam.id} value={exam.id}>
@@ -530,7 +722,8 @@ export function BulkImportWorkspace({
                     </option>
                   ))}
                 </select>
-                {importType === "CANDIDATES" && mutableExaminations.length === 0 ? (
+                {importType === "CANDIDATES" &&
+                mutableExaminations.length === 0 ? (
                   <span className="mt-1.5 block text-xs text-destructive">
                     Create a draft or upcoming examination before importing
                     candidates.
@@ -759,14 +952,20 @@ export function BulkImportWorkspace({
               className="inline-flex min-h-10 items-center justify-center gap-2 border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
               href={`/api/v1/examiner/imports/templates?type=${importType}&format=csv`}
             >
-              <ArrowDownToLine aria-hidden="true" className="size-3.5 text-primary" />
+              <ArrowDownToLine
+                aria-hidden="true"
+                className="size-3.5 text-primary"
+              />
               CSV template
             </a>
             <a
               className="inline-flex min-h-10 items-center justify-center gap-2 border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
               href={`/api/v1/examiner/imports/templates?type=${importType}&format=json`}
             >
-              <ArrowDownToLine aria-hidden="true" className="size-3.5 text-primary" />
+              <ArrowDownToLine
+                aria-hidden="true"
+                className="size-3.5 text-primary"
+              />
               JSON template
             </a>
           </div>
@@ -778,14 +977,23 @@ export function BulkImportWorkspace({
                   type <span className="text-destructive">*</span>
                 </dt>
                 <dd className="mt-1 text-muted-foreground">
-                  <code className="font-mono text-foreground">SINGLE_CHOICE</code>,{" "}
-                  <code className="font-mono text-foreground">MULTIPLE_SELECT</code>, or{" "}
-                  <code className="font-mono text-foreground">WRITTEN_RESPONSE</code>
+                  <code className="font-mono text-foreground">
+                    SINGLE_CHOICE
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-foreground">
+                    MULTIPLE_SELECT
+                  </code>
+                  , or{" "}
+                  <code className="font-mono text-foreground">
+                    WRITTEN_RESPONSE
+                  </code>
                 </dd>
               </div>
               <div className="py-2.5">
                 <dt className="font-mono font-semibold text-foreground">
-                  prompt, category, marks <span className="text-destructive">*</span>
+                  prompt, category, marks{" "}
+                  <span className="text-destructive">*</span>
                 </dt>
                 <dd className="mt-1 text-muted-foreground">
                   Non-empty question text, topic/category (max 120 chars), and
@@ -808,7 +1016,8 @@ export function BulkImportWorkspace({
                 </dt>
                 <dd className="mt-1 text-muted-foreground">
                   Required for objective types (2–10 distinct options). Must be
-                  blank for <code className="font-mono">WRITTEN_RESPONSE</code>.
+                  blank for{" "}
+                  <code className="font-mono">WRITTEN_RESPONSE</code>.
                 </dd>
               </div>
               <div className="py-2.5">
@@ -817,8 +1026,8 @@ export function BulkImportWorkspace({
                 </dt>
                 <dd className="mt-1 text-muted-foreground">
                   Option letters (e.g. <code className="font-mono">A</code> or{" "}
-                  <code className="font-mono">A;B;D</code>) or exact option text.
-                  Single-answer requires 1; multiple-select requires 1+.
+                  <code className="font-mono">A;B;D</code>) or exact option
+                  text. Single-answer requires 1; multiple-select requires 1+.
                 </dd>
               </div>
               <div className="py-2.5">
@@ -903,14 +1112,15 @@ export function BulkImportWorkspace({
                 <p className="mt-1.5 text-sm text-muted-foreground tabular-nums">
                   {lastCommitResult.importJob.successfulRecords} committed ·{" "}
                   {lastCommitResult.importJob.duplicateRecords} duplicate ·{" "}
-                  {lastCommitResult.importJob.invalidRecords} invalid ·{" "}
-                  Recorded at{" "}
-                  {formatUtcTimestamp(lastCommitResult.importJob.createdAt)} UTC
+                  {lastCommitResult.importJob.invalidRecords} invalid · Recorded
+                  at {formatUtcTimestamp(lastCommitResult.importJob.createdAt)}{" "}
+                  UTC
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              {lastCommitResult.importJob.examinationId ? (
+              {!isBankOnlyHistoryItem(lastCommitResult.importJob) &&
+              lastCommitResult.importJob.examinationId ? (
                 <Link
                   className="inline-flex min-h-10 items-center gap-2 border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
                   href={`/examiner/examinations/${lastCommitResult.importJob.examinationId}`}
@@ -973,12 +1183,14 @@ export function BulkImportWorkspace({
 
             <button
               className="inline-flex min-h-11 items-center gap-2 bg-primary px-6 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
-              disabled={!preview.canCommit || commitPending}
+              disabled={!canConfirmCommit}
               onClick={() => setConfirmOpen(true)}
               type="button"
             >
               <ShieldCheck aria-hidden="true" className="size-4" />
-              Confirm &amp; commit import
+              {unknownCommitOutcome
+                ? "Retry commit with same key"
+                : "Confirm & commit import"}
             </button>
           </div>
 
@@ -1150,7 +1362,10 @@ export function BulkImportWorkspace({
                       <td className="px-4 py-3.5 align-top">
                         {row.status === "VALID" ? (
                           <span className="inline-flex items-center gap-1.5 border border-success/35 bg-success/10 px-2 py-0.5 text-xs font-semibold text-success">
-                            <CheckCircle2 aria-hidden="true" className="size-3" />
+                            <CheckCircle2
+                              aria-hidden="true"
+                              className="size-3"
+                            />
                             Valid
                           </span>
                         ) : row.status === "INVALID" ? (
@@ -1199,9 +1414,7 @@ export function BulkImportWorkspace({
                               )}
                             </p>
                             <p className="text-xs text-muted-foreground">
-                              {row.details.name
-                                ? `${row.details.name} · `
-                                : ""}
+                              {row.details.name ? `${row.details.name} · ` : ""}
                               {row.details.accountMatched
                                 ? "Matched existing candidate account"
                                 : "Account not matched"}
@@ -1222,7 +1435,10 @@ export function BulkImportWorkspace({
                         ) : (
                           <ul className="space-y-2">
                             {row.errors.map((issue, idx) => (
-                              <li className="text-xs" key={`${issue.field}-${idx}`}>
+                              <li
+                                className="text-xs"
+                                key={`${issue.field}-${idx}`}
+                              >
                                 <div className="flex flex-wrap items-baseline gap-1.5">
                                   <code className="border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
                                     {issue.field}
@@ -1273,10 +1489,14 @@ export function BulkImportWorkspace({
             Filter by target
             <select
               className={`${fieldClass} mt-1 min-h-10 text-xs`}
-              onChange={(event) => setHistoryExamFilter(event.target.value)}
+              onChange={(event) =>
+                handleHistoryFilterChange(event.target.value)
+              }
               value={historyExamFilter}
             >
-              <option value="ALL">All authorized imports ({history.length})</option>
+              <option value="ALL">
+                All recent imports ({recentHistory.length})
+              </option>
               <option value="BANK_ONLY">Question bank only</option>
               {examinations.map((exam) => (
                 <option key={exam.id} value={exam.id}>
@@ -1287,7 +1507,18 @@ export function BulkImportWorkspace({
           </label>
         </div>
 
-        {filteredHistory.length === 0 ? (
+        {historyError ? (
+          <div
+            className="border-l-2 border-destructive bg-destructive/5 px-4 py-3 text-sm text-destructive"
+            role="alert"
+          >
+            {historyError}
+          </div>
+        ) : historyLoading ? (
+          <div className="border border-border bg-card px-6 py-10 text-center">
+            <Spinner label="Loading examination import history" />
+          </div>
+        ) : filteredHistory.length === 0 ? (
           <div className="border border-border bg-card px-6 py-10 text-center">
             <p className="text-sm font-medium text-foreground">
               No bulk imports recorded yet
@@ -1306,13 +1537,16 @@ export function BulkImportWorkspace({
                   <th className="px-4 py-3">Import &amp; File</th>
                   <th className="px-4 py-3">Target</th>
                   <th className="px-4 py-3">Initiated by</th>
-                  <th className="px-4 py-3 text-right">Records (OK / Bad / Dup)</th>
+                  <th className="px-4 py-3 text-right">
+                    Records (OK / Bad / Dup)
+                  </th>
                   <th className="px-4 py-3">Outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {filteredHistory.map((item) => {
                   const badge = outcomePresentation(item.outcome);
+                  const bankOnly = isBankOnlyHistoryItem(item);
                   return (
                     <tr className="align-top hover:bg-muted/20" key={item.id}>
                       <td className="whitespace-nowrap px-4 py-3.5 text-xs text-muted-foreground tabular-nums">
@@ -1339,7 +1573,9 @@ export function BulkImportWorkspace({
                         ) : null}
                       </td>
                       <td className="px-4 py-3.5 text-xs">
-                        {item.examinationId && item.examinationTitle ? (
+                        {!bankOnly &&
+                        item.examinationId &&
+                        item.examinationTitle ? (
                           <Link
                             className="font-medium text-foreground underline-offset-4 hover:text-primary hover:underline"
                             href={`/examiner/examinations/${item.examinationId}`}
@@ -1390,6 +1626,7 @@ export function BulkImportWorkspace({
       </section>
 
       <ConfirmDialog
+        confirmDisabled={!canConfirmCommit}
         confirmLabel="Commit import"
         description={commitConfirmDescription}
         onConfirm={() => void executeCommit()}

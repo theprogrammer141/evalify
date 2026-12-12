@@ -122,9 +122,297 @@ test("rejects missing fields, invalid marks, bad correct-option references, and 
   );
 });
 
-test("detects within-file and existing question duplicates and enforces all-or-nothing rules", () => {
+test("rejects multiple-select row mixing a valid option reference with an unknown reference", () => {
+  const payload = JSON.stringify([
+    {
+      type: "MULTIPLE_SELECT",
+      prompt: "Select valid transport protocols.",
+      category: "Networking",
+      difficulty: "MEDIUM",
+      marks: 4,
+      options: ["TCP", "UDP", "QUIC"],
+      correctOptions: ["A", "Z"],
+    },
+  ]);
+
+  const parsed = parseImportFile({
+    bytes: encoder.encode(payload),
+    filename: "mixed-ms-ref.json",
+    importType: "QUESTIONS",
+  });
+
+  const validated = validateQuestionImportRecords({
+    records: parsed.records,
+    existingFingerprints: new Set(),
+  });
+
+  assert.equal(validated.length, 1);
+  assert.equal(validated[0].previewRow.status, "INVALID");
+  assert.equal(validated[0].questionInput, undefined);
+  assert.ok(
+    validated[0].previewRow.errors.some(
+      (e) => e.code === "unknown_correct_option",
+    ),
+  );
+});
+
+test("rejects invalid elements inside correct_options arrays consistently in CSV and JSON", () => {
+  const validCsv = [
+    "type,prompt,category,difficulty,marks,option_a,option_b,correct_options",
+    'SINGLE_CHOICE,"Valid array ref",Core,EASY,2,Alpha,Beta,"[""A""]"',
+  ].join("\n");
+  const invalidCsv = [
+    "type,prompt,category,difficulty,marks,option_a,option_b,correct_options",
+    'SINGLE_CHOICE,"Invalid array member",Core,EASY,2,Alpha,Beta,"[""A"", false]"',
+  ].join("\n");
+
+  const validJson = JSON.stringify([
+    {
+      type: "SINGLE_CHOICE",
+      prompt: "Valid array ref",
+      category: "Core",
+      difficulty: "EASY",
+      marks: 2,
+      options: ["Alpha", "Beta"],
+      correctOptions: ["A"],
+    },
+  ]);
+  const invalidJson = JSON.stringify([
+    {
+      type: "SINGLE_CHOICE",
+      prompt: "Invalid array member",
+      category: "Core",
+      difficulty: "EASY",
+      marks: 2,
+      options: ["Alpha", "Beta"],
+      correctOptions: ["A", false],
+    },
+  ]);
+
+  for (const [filename, content] of [
+    ["valid.csv", validCsv],
+    ["valid.json", validJson],
+  ] as const) {
+    const parsed = parseImportFile({
+      bytes: encoder.encode(content),
+      filename,
+      importType: "QUESTIONS",
+    });
+    const [row] = validateQuestionImportRecords({
+      records: parsed.records,
+      existingFingerprints: new Set(),
+    });
+    assert.equal(row.previewRow.status, "VALID");
+  }
+
+  for (const [filename, content] of [
+    ["invalid.csv", invalidCsv],
+    ["invalid.json", invalidJson],
+  ] as const) {
+    const parsed = parseImportFile({
+      bytes: encoder.encode(content),
+      filename,
+      importType: "QUESTIONS",
+    });
+    const [row] = validateQuestionImportRecords({
+      records: parsed.records,
+      existingFingerprints: new Set(),
+    });
+    assert.equal(row.previewRow.status, "INVALID");
+    assert.ok(
+      row.previewRow.errors.some(
+        (e) => e.code === "invalid_correct_option_type",
+      ),
+    );
+  }
+});
+
+test("resolves letter vs option-text references consistently across CSV and JSON and rejects ambiguity", () => {
+  // Ambiguous in both CSV and JSON: "A" matches column/letter A ("B") AND option text "A" at index 1
+  const ambiguousCsv = [
+    "type,prompt,category,difficulty,marks,option_a,option_b,correct_options",
+    'SINGLE_CHOICE,"Pick A",Logic,EASY,1,B,A,A',
+  ].join("\n");
+  const ambiguousJson = JSON.stringify([
+    {
+      type: "SINGLE_CHOICE",
+      prompt: "Pick A",
+      category: "Logic",
+      difficulty: "EASY",
+      marks: 1,
+      options: ["B", "A"],
+      correctOptions: ["A"],
+    },
+  ]);
+
+  for (const [filename, content] of [
+    ["ambiguous.csv", ambiguousCsv],
+    ["ambiguous.json", ambiguousJson],
+  ] as const) {
+    const parsed = parseImportFile({
+      bytes: encoder.encode(content),
+      filename,
+      importType: "QUESTIONS",
+    });
+    const [row] = validateQuestionImportRecords({
+      records: parsed.records,
+      existingFingerprints: new Set(),
+    });
+    assert.equal(row.previewRow.status, "INVALID");
+    assert.ok(
+      row.previewRow.errors.some(
+        (e) => e.code === "ambiguous_correct_option",
+      ),
+    );
+  }
+
+  // Unambiguous in both CSV and JSON: letter A and text "A" point to the exact same option
+  const alignedCsv = [
+    "type,prompt,category,difficulty,marks,option_a,option_b,correct_options",
+    'SINGLE_CHOICE,"Pick A",Logic,EASY,1,A,B,A',
+  ].join("\n");
+  const alignedJson = JSON.stringify([
+    {
+      type: "SINGLE_CHOICE",
+      prompt: "Pick A",
+      category: "Logic",
+      difficulty: "EASY",
+      marks: 1,
+      options: ["A", "B"],
+      correctOptions: ["A"],
+    },
+  ]);
+
+  for (const [filename, content] of [
+    ["aligned.csv", alignedCsv],
+    ["aligned.json", alignedJson],
+  ] as const) {
+    const parsed = parseImportFile({
+      bytes: encoder.encode(content),
+      filename,
+      importType: "QUESTIONS",
+    });
+    const [row] = validateQuestionImportRecords({
+      records: parsed.records,
+      existingFingerprints: new Set(),
+    });
+    assert.equal(row.previewRow.status, "VALID");
+    assert.equal(
+      row.questionInput?.answerKey[0],
+      row.questionInput?.options[0].id,
+    );
+  }
+});
+
+test("rejects non-scalar values without string coercion and blocks decoded NUL characters", () => {
+  const payload = JSON.stringify([
+    {
+      type: { bad: true },
+      prompt: ["array prompt"],
+      category: 123,
+      difficulty: { level: "EASY" },
+      marks: true,
+    },
+    {
+      type: "SINGLE_CHOICE",
+      prompt: "Which option has a NUL?",
+      category: "Security",
+      difficulty: "EASY",
+      marks: 2,
+      options: ["Clean", "Has\u0000Nul"],
+      correctOptions: ["A"],
+    },
+    {
+      type: "WRITTEN_RESPONSE",
+      prompt: "Explain input sanitization.",
+      category: "Security",
+      difficulty: "MEDIUM",
+      marks: 5,
+      markingGuidelines: "Check for \u0000 rejection",
+    },
+  ]);
+
+  const parsed = parseImportFile({
+    bytes: encoder.encode(payload),
+    filename: "non-scalar-and-nul.json",
+    importType: "QUESTIONS",
+  });
+
+  const validated = validateQuestionImportRecords({
+    records: parsed.records,
+    existingFingerprints: new Set(),
+  });
+
+  assert.equal(validated[0].previewRow.status, "INVALID");
+  for (const err of validated[0].previewRow.errors) {
+    assert.doesNotMatch(err.message, /\[object Object\]/);
+  }
+
+  assert.equal(validated[1].previewRow.status, "INVALID");
+  assert.ok(
+    validated[1].previewRow.errors.some(
+      (e) => e.field === "options" && e.code === "invalid_null_character",
+    ),
+  );
+
+  assert.equal(validated[2].previewRow.status, "INVALID");
+  assert.ok(
+    validated[2].previewRow.errors.some(
+      (e) =>
+        e.field === "markingGuidelines" && e.code === "invalid_null_character",
+    ),
+  );
+});
+
+test("question fingerprint compares grading-relevant content while ignoring generated option IDs", () => {
+  const fpA = questionFingerprint({
+    type: "SINGLE_CHOICE",
+    prompt: "What is 2 + 2?",
+    category: "Math",
+    difficulty: "EASY",
+    marks: 2,
+    options: [
+      { id: "11111111-1111-4111-8111-111111111111", text: "3" },
+      { id: "22222222-2222-4222-8222-222222222222", text: "4" },
+    ],
+    answerKey: ["22222222-2222-4222-8222-222222222222"],
+  });
+  const fpSameContentNewIds = questionFingerprint({
+    type: "SINGLE_CHOICE",
+    prompt: "  what is  2 + 2? ",
+    category: "math",
+    difficulty: "easy",
+    marks: 2,
+    options: [
+      { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", text: "3" },
+      { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", text: "4" },
+    ],
+    answerKey: ["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"],
+  });
+  const fpDifferentAnswerKey = questionFingerprint({
+    type: "SINGLE_CHOICE",
+    prompt: "What is 2 + 2?",
+    category: "Math",
+    difficulty: "EASY",
+    marks: 2,
+    options: [
+      { id: "11111111-1111-4111-8111-111111111111", text: "3" },
+      { id: "22222222-2222-4222-8222-222222222222", text: "4" },
+    ],
+    answerKey: ["11111111-1111-4111-8111-111111111111"],
+  });
+
+  assert.equal(fpA, fpSameContentNewIds);
+  assert.notEqual(fpA, fpDifferentAnswerKey);
+
   const existing = new Set([
-    questionFingerprint("WRITTEN_RESPONSE", "What is normalization?"),
+    questionFingerprint({
+      type: "WRITTEN_RESPONSE",
+      prompt: "What is normalization?",
+      category: "Databases",
+      difficulty: "EASY",
+      marks: 5,
+    }),
   ]);
 
   const payload = JSON.stringify([
@@ -194,7 +482,7 @@ test("detects within-file and existing question duplicates and enforces all-or-n
   assert.equal(cleanSkip.existingDuplicateRecords, 1);
 });
 
-test("candidate validation matches existing accounts, rejects unknown accounts and passwords, and catches duplicates", () => {
+test("candidate validation matches accounts case-insensitively, resolves aliases, and rejects conflicts/passwords", () => {
   const examId = "11111111-1111-4111-8111-111111111111";
   const adaId = "22222222-2222-4222-8222-222222222222";
   const alanId = "33333333-3333-4333-8333-333333333333";
@@ -210,12 +498,12 @@ test("candidate validation matches existing accounts, rejects unknown accounts a
   const enrolledCandidateIds = new Set([alanId]);
 
   const csv = [
-    "name,email,candidate_id",
-    `Ada Lovelace,ADA@example.edu,${adaId}`,
-    "Ada Duplicate,ada@example.edu,",
-    "Alan Enrolled,alan@example.edu,",
-    "Unknown User,unknown@example.edu,",
-    "Bad Email,not-an-email,",
+    "name,email,candidate_id,account_id,examination_id",
+    `Ada Lovelace,ADA@example.edu,,${adaId.toUpperCase()},${examId.toUpperCase()}`,
+    "Ada Duplicate,ada@example.edu,,,",
+    "Alan Enrolled,alan@example.edu,,,",
+    "Unknown User,unknown@example.edu,,,",
+    "Bad Email,not-an-email,,,",
   ].join("\n");
 
   const parsed = parseImportFile({
@@ -232,6 +520,7 @@ test("candidate validation matches existing accounts, rejects unknown accounts a
     enrolledCandidateIds,
   });
 
+  // Populated account_id replaces blank candidate_id, and uppercase UUIDs match
   assert.equal(validated[0].previewRow.status, "VALID");
   assert.equal(validated[0].candidateId, adaId);
 
@@ -254,9 +543,39 @@ test("candidate validation matches existing accounts, rejects unknown accounts a
     validated[4].previewRow.errors.some((e) => e.code === "invalid_email"),
   );
 
+  // Conflicting populated alias IDs are rejected
+  const conflictingAliases = parseImportFile({
+    bytes: encoder.encode(
+      JSON.stringify([
+        {
+          email: "ada@example.edu",
+          candidate_id: adaId,
+          account_id: alanId,
+        },
+      ]),
+    ),
+    filename: "conflict-alias.json",
+    importType: "CANDIDATES",
+  });
+  const [conflictRow] = validateCandidateImportRecords({
+    records: conflictingAliases.records,
+    targetExaminationId: examId,
+    candidatesByEmail,
+    candidatesById,
+    enrolledCandidateIds: new Set(),
+  });
+  assert.equal(conflictRow.previewRow.status, "INVALID");
+  assert.ok(
+    conflictRow.previewRow.errors.some(
+      (e) => e.code === "conflicting_field_aliases",
+    ),
+  );
+
   // Rejects files containing password columns
   const withPassword = parseImportFile({
-    bytes: encoder.encode("name,email,password\nAda,ada@example.edu,secret123456\n"),
+    bytes: encoder.encode(
+      "name,email,password\nAda,ada@example.edu,secret123456\n",
+    ),
     filename: "insecure.csv",
     importType: "CANDIDATES",
   });

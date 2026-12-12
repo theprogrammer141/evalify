@@ -56,6 +56,7 @@ export type BulkImportPreview = {
   assignToExamination: boolean;
   duplicatePolicy: BulkImportDuplicatePolicy;
   payloadHash: string;
+  previewStateHash: string;
   totalRecords: number;
   validRecords: number;
   invalidRecords: number;
@@ -74,6 +75,7 @@ export type BulkImportJobSummary = {
   errorSample: Array<{
     rowNumber: number;
     field: string;
+    code?: string;
     message: string;
   }>;
   message: string;
