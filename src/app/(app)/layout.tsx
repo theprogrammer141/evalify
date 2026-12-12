@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
-import Script from "next/script";
-import "./globals.css";
+import "../globals.css";
 import { cn } from "@/lib/utils";
 import { FeedbackProvider } from "@/components/feedback-provider";
 
@@ -27,16 +26,10 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default function AppRootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
-      data-type="software"
-      data-radius="soft"
-      data-buttons="tonal"
-      data-ground="sand"
-      data-motion="live"
-      suppressHydrationWarning
       className={cn(
         "h-full",
         "antialiased",
@@ -45,13 +38,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         "font-sans",
       )}
     >
-      <body className="min-h-full flex flex-col" suppressHydrationWarning>
-        <Script id="landing-motion-entry" strategy="beforeInteractive">
-          {`if (window.location.pathname === "/") {
-  document.documentElement.classList.add("m-enter");
-  window.setTimeout(() => document.documentElement.classList.add("m-enter-done"), 700);
-}`}
-        </Script>
+      <body className="min-h-full flex flex-col">
         <FeedbackProvider>{children}</FeedbackProvider>
       </body>
     </html>
