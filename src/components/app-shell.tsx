@@ -20,6 +20,7 @@ const workspaceLinks = {
     { href: "/examiner/evaluations", label: "Evaluation queue" },
     { href: "/examiner/reports", label: "Reports" },
     { href: "/examiner/questions", label: "Question bank" },
+    { href: "/examiner/imports", label: "Bulk import" },
   ],
   CANDIDATE: [
     { href: "/candidate", label: "Your examinations" },

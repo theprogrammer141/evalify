@@ -53,7 +53,7 @@ function toBankQuestion<T extends {
   };
 }
 
-function questionInputValues(input: QuestionInput) {
+export function questionInputValues(input: QuestionInput) {
   const { answerKey, markingGuidelines, ...question } = input;
   const markingRules =
     input.type === "SINGLE_CHOICE"
