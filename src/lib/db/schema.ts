@@ -24,6 +24,7 @@ import type {
   IssuedReportSnapshot,
   PerformanceReportSnapshot,
 } from "@/lib/reports/validation";
+import type { BulkImportJobSummary } from "@/lib/imports/types";
 
 export const userRole = pgEnum("user_role", [
   "ADMIN",
@@ -86,6 +87,28 @@ export const monitoringEventType = pgEnum("monitoring_event_type", [
   "SAVE_FAILURE",
   "BROWSER_HIDDEN",
 ]);
+
+export const bulkImportType = pgEnum("bulk_import_type", [
+  "QUESTIONS",
+  "CANDIDATES",
+]);
+
+export const bulkImportFormat = pgEnum("bulk_import_format", [
+  "CSV",
+  "JSON",
+]);
+
+export const bulkImportOutcome = pgEnum("bulk_import_outcome", [
+  "COMPLETED",
+  "COMPLETED_WITH_SKIPS",
+  "REJECTED",
+  "FAILED",
+]);
+
+export const bulkImportDuplicatePolicy = pgEnum(
+  "bulk_import_duplicate_policy",
+  ["REJECT", "SKIP_EXISTING"],
+);
 
 export type UserRole = (typeof userRole.enumValues)[number];
 export type QuestionType = (typeof questionType.enumValues)[number];
@@ -674,6 +697,79 @@ export const announcementReads = pgTable(
     uniqueIndex("announcement_reads_candidate_unique").on(
       table.announcementId,
       table.candidateId,
+    ),
+  ],
+);
+
+export const bulkImportJobs = pgTable(
+  "bulk_import_jobs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    examinerId: uuid("examiner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    examinationId: uuid("examination_id").references(() => examinations.id, {
+      onDelete: "restrict",
+    }),
+    importType: bulkImportType("import_type").notNull(),
+    format: bulkImportFormat("format").notNull(),
+    duplicatePolicy: bulkImportDuplicatePolicy("duplicate_policy")
+      .notNull()
+      .default("REJECT"),
+    originalFilename: varchar("original_filename", { length: 255 }).notNull(),
+    idempotencyKey: varchar("idempotency_key", { length: 128 }).notNull(),
+    payloadHash: varchar("payload_hash", { length: 64 }).notNull(),
+    totalRecords: integer("total_records").notNull().default(0),
+    successfulRecords: integer("successful_records").notNull().default(0),
+    invalidRecords: integer("invalid_records").notNull().default(0),
+    duplicateRecords: integer("duplicate_records").notNull().default(0),
+    outcome: bulkImportOutcome("outcome").notNull(),
+    summary: jsonb("summary")
+      .$type<BulkImportJobSummary>()
+      .notNull()
+      .default({
+        assignedToExamination: false,
+        skippedExistingCount: 0,
+        withinFileDuplicateCount: 0,
+        errorSample: [],
+        message: "",
+      }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("bulk_import_jobs_examiner_idempotency_unique").on(
+      table.examinerId,
+      table.idempotencyKey,
+    ),
+    index("bulk_import_jobs_examiner_created_idx").on(
+      table.examinerId,
+      table.createdAt,
+    ),
+    index("bulk_import_jobs_examination_created_idx").on(
+      table.examinationId,
+      table.createdAt,
+    ),
+    check(
+      "bulk_import_jobs_counts_nonnegative",
+      sql`${table.totalRecords} >= 0 and ${table.successfulRecords} >= 0 and ${table.invalidRecords} >= 0 and ${table.duplicateRecords} >= 0`,
+    ),
+    check(
+      "bulk_import_jobs_counts_bounded",
+      sql`${table.successfulRecords} <= ${table.totalRecords} and ${table.invalidRecords} <= ${table.totalRecords} and ${table.duplicateRecords} <= ${table.totalRecords}`,
+    ),
+    check(
+      "bulk_import_jobs_payload_hash_format",
+      sql`${table.payloadHash} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "bulk_import_jobs_candidate_requires_exam",
+      sql`${table.importType} <> 'CANDIDATES' or ${table.examinationId} is not null`,
+    ),
+    check(
+      "bulk_import_jobs_summary_object",
+      sql`jsonb_typeof(${table.summary}) = 'object'`,
     ),
   ],
 );

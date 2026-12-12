@@ -30,6 +30,8 @@ export default async function ExaminationPage({ params }: PageProps) {
     listQuestionBank(user.id),
   ]);
   if (!examination) notFound();
+  const isMutableForImports =
+    examination.status !== "COMPLETED" && examination.closesAt > new Date();
 
   return (
     <AppShell user={user}>
@@ -80,14 +82,32 @@ export default async function ExaminationPage({ params }: PageProps) {
               </p>
             </div>
           </div>
-          {examination.status === "PUBLISHED" ? (
-            <Link
-              className="mt-6 inline-flex min-h-11 items-center gap-2 bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              href={`/examiner/examinations/${examination.id}/monitor`}
-            >
-              Open monitoring
-            </Link>
-          ) : null}
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            {examination.status === "PUBLISHED" ? (
+              <Link
+                className="inline-flex min-h-11 items-center gap-2 bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                href={`/examiner/examinations/${examination.id}/monitor`}
+              >
+                Open monitoring
+              </Link>
+            ) : null}
+            {isMutableForImports ? (
+              <>
+                <Link
+                  className="inline-flex min-h-11 items-center border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
+                  href={`/examiner/imports?type=QUESTIONS&examinationId=${examination.id}`}
+                >
+                  Bulk import questions
+                </Link>
+                <Link
+                  className="inline-flex min-h-11 items-center border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
+                  href={`/examiner/imports?type=CANDIDATES&examinationId=${examination.id}`}
+                >
+                  Bulk import candidates
+                </Link>
+              </>
+            ) : null}
+          </div>
         </header>
 
         <ExaminationSettingsForm examination={examination} />

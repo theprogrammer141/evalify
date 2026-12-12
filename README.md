@@ -103,7 +103,8 @@ Set production secrets through your hosting provider's environment configuration
 | `npm run build` | Create a production build. |
 | `npm run start` | Serve the production build. |
 | `npm run lint` | Run ESLint on application and configuration code. |
-| `npm test` | Run unit tests for validation, attempts, monitoring, grading, and reports. |
+| `npm test` | Run unit tests for validation, attempts, monitoring, grading, reports, and bulk import parsing/validation. |
+| `npm run test:integration` | Run database-backed integration tests (requires a migrated PostgreSQL `DATABASE_URL`). |
 | `npm run test:e2e` | Run Playwright end-to-end tests. |
 | `npm run db:migrate` | Apply database migrations. |
 | `npm run db:bootstrap-admin` | Create the configured initial administrator. |
