@@ -7,13 +7,13 @@ import type { BulkImportType } from "@/lib/imports/types";
 
 export const instant = false;
 
-type QueryValue = string | string[] | undefined;
+type QueryValue = string | string[];
 
 type PageProps = {
   searchParams: Promise<{ examinationId?: QueryValue; type?: QueryValue }>;
 };
 
-function firstQueryValue(value: QueryValue): string | null {
+function firstQueryValue(value?: QueryValue): string | null {
   if (typeof value === "string") {
     const trimmed = value.trim();
     return trimmed || null;

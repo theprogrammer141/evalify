@@ -35,6 +35,8 @@ import {
   validateCandidateImportRecords,
   validateQuestionImportRecords,
   type ExistingCandidateAccount,
+  type ValidatedCandidateRow,
+  type ValidatedQuestionRow,
 } from "@/lib/imports/validation";
 
 export class ImportServiceError extends Error {
@@ -53,10 +55,15 @@ type DbExecutor = Pick<typeof db, "select" | "insert" | "update">;
 const IDEMPOTENCY_CONSTRAINT_NAME =
   "bulk_import_jobs_examiner_idempotency_unique";
 
+const EMAIL_HINT_KEYS = new Set(["email", "candidateemail", "emailaddress"]);
+const ID_HINT_KEYS = new Set(["candidateid", "accountid", "userid"]);
+
 const SAFE_PERSISTED_ERROR_MESSAGES: Record<string, string> = {
   invalid_record: "Record must be a valid object.",
-  forbidden_credential_field: "Credential fields are not permitted in import files.",
-  conflicting_field_aliases: "Conflicting values were supplied across alias fields.",
+  forbidden_credential_field:
+    "Credential fields are not permitted in import files.",
+  conflicting_field_aliases:
+    "Conflicting values were supplied across alias fields.",
   required: "Required field is missing.",
   invalid_type: "Field value has an unsupported type.",
   unsupported_question_type: "Question type is not supported.",
@@ -64,8 +71,10 @@ const SAFE_PERSISTED_ERROR_MESSAGES: Record<string, string> = {
   too_long: "Field exceeds the maximum allowed length.",
   invalid_difficulty: "Difficulty must be EASY, MEDIUM, or HARD.",
   invalid_marks: "Marks must be a positive integer within the allowed range.",
-  conflicting_options_format: "Options were supplied in multiple conflicting formats.",
-  empty_option_gap: "An option column is empty before a populated option column.",
+  conflicting_options_format:
+    "Options were supplied in multiple conflicting formats.",
+  empty_option_gap:
+    "An option column is empty before a populated option column.",
   invalid_option_value: "Option value must be text.",
   empty_option: "Answer option cannot be blank.",
   option_too_long: "Answer option exceeds the maximum length.",
@@ -90,15 +99,19 @@ const SAFE_PERSISTED_ERROR_MESSAGES: Record<string, string> = {
     "Single-answer MCQ cannot specify multiple correct options.",
   question_schema_violation: "Question violates question-bank validation rules.",
   duplicate_in_file: "Duplicate record detected within the uploaded file.",
-  already_in_question_bank: "Equivalent question already exists in the question bank.",
+  already_in_question_bank:
+    "Equivalent question already exists in the question bank.",
   invalid_name: "Candidate name must be plain text.",
   name_too_long: "Candidate name exceeds the maximum length.",
   invalid_email: "Candidate email address is invalid.",
   invalid_candidate_id: "Candidate account identifier is not a valid UUID.",
   invalid_examination_id: "Examination identifier is not a valid UUID.",
-  examination_mismatch: "Row examination identifier does not match the target examination.",
-  candidate_account_not_found: "No eligible candidate account matches this record.",
-  candidate_identity_mismatch: "Candidate account identifier does not match the email.",
+  examination_mismatch:
+    "Row examination identifier does not match the target examination.",
+  candidate_account_not_found:
+    "No eligible candidate account matches this record.",
+  candidate_identity_mismatch:
+    "Candidate account identifier does not match the email.",
   already_enrolled: "Candidate is already enrolled in the target examination.",
 };
 
@@ -106,9 +119,26 @@ function isOutcomeCommitted(outcome: BulkImportOutcome): boolean {
   return outcome === "COMPLETED" || outcome === "COMPLETED_WITH_SKIPS";
 }
 
+function extractPgConstraintName(candidate: {
+  constraint?: unknown;
+  constraint_name?: unknown;
+}): string | null {
+  if (typeof candidate.constraint_name === "string") {
+    return candidate.constraint_name;
+  }
+  if (typeof candidate.constraint === "string") {
+    return candidate.constraint;
+  }
+  return null;
+}
+
 function isIdempotencyUniqueViolation(error: unknown): boolean {
   let current: unknown = error;
-  for (let depth = 0; depth < 5 && current !== null && typeof current === "object"; depth += 1) {
+  for (
+    let depth = 0;
+    depth < 5 && current !== null && typeof current === "object";
+    depth += 1
+  ) {
     const candidate = current as {
       code?: unknown;
       constraint?: unknown;
@@ -116,16 +146,8 @@ function isIdempotencyUniqueViolation(error: unknown): boolean {
       cause?: unknown;
     };
     if (candidate.code === "23505") {
-      const constraintName =
-        typeof candidate.constraint_name === "string"
-          ? candidate.constraint_name
-          : typeof candidate.constraint === "string"
-            ? candidate.constraint
-            : null;
-      if (!constraintName || constraintName === IDEMPOTENCY_CONSTRAINT_NAME) {
-        return true;
-      }
-      return false;
+      const constraintName = extractPgConstraintName(candidate);
+      return !constraintName || constraintName === IDEMPOTENCY_CONSTRAINT_NAME;
     }
     current = candidate.cause;
   }
@@ -154,10 +176,30 @@ function computePreviewStateHash(input: {
         validRecords: input.validRecords,
         invalidRecords: input.invalidRecords,
         duplicateRecords: input.duplicateRecords,
-        validTargetKeys: [...input.validTargetKeys].sort(),
+        validTargetKeys: [...input.validTargetKeys].sort((a, b) =>
+          a.localeCompare(b),
+        ),
       }),
     )
     .digest("hex");
+}
+
+function collectRecordCandidateHints(
+  raw: Record<string, unknown>,
+  emails: Set<string>,
+  ids: Set<string>,
+) {
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    const norm = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (EMAIL_HINT_KEYS.has(norm)) {
+      emails.add(trimmed.toLowerCase());
+    } else if (ID_HINT_KEYS.has(norm) && uuidSchema.safeParse(trimmed).success) {
+      ids.add(trimmed.toLowerCase());
+    }
+  }
 }
 
 function normalizeCandidateLookupHints(records: ParsedSourceRecord[]): {
@@ -168,27 +210,8 @@ function normalizeCandidateLookupHints(records: ParsedSourceRecord[]): {
   const ids = new Set<string>();
 
   for (const record of records) {
-    if (record.isNonObject) continue;
-    for (const [key, value] of Object.entries(record.raw)) {
-      if (typeof value !== "string") continue;
-      const trimmed = value.trim();
-      if (!trimmed) continue;
-      const norm = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (
-        norm === "email" ||
-        norm === "candidateemail" ||
-        norm === "emailaddress"
-      ) {
-        emails.add(trimmed.toLowerCase());
-      } else if (
-        norm === "candidateid" ||
-        norm === "accountid" ||
-        norm === "userid"
-      ) {
-        if (uuidSchema.safeParse(trimmed).success) {
-          ids.add(trimmed.toLowerCase());
-        }
-      }
+    if (!record.isNonObject) {
+      collectRecordCandidateHints(record.raw, emails, ids);
     }
   }
 
@@ -479,7 +502,6 @@ async function evaluateImportAgainstDb(input: {
     };
   }
 
-  // CANDIDATES
   const targetExamId = input.examinationId!;
   const lookup = await loadCandidateLookupContext(
     input.executor,
@@ -606,6 +628,218 @@ function mapHistoryRow(row: {
   };
 }
 
+function parseOptionalSha256Hash(
+  rawHash: string | null | undefined,
+  errorMessage: string,
+): string | null {
+  if (!rawHash) return null;
+  const parsed = payloadHashSchema.safeParse(rawHash);
+  if (!parsed.success) {
+    throw new ImportServiceError("invalid_payload_hash", errorMessage, 400);
+  }
+  return parsed.data;
+}
+
+function pluralize(count: number, singular: string, plural: string): string {
+  return count === 1 ? singular : plural;
+}
+
+function buildCommitSuccessMessage(
+  preview: BulkImportPreview,
+  importedCount: number,
+  skippedExistingCount: number,
+): string {
+  let actionDescription: string;
+  if (preview.importType === "QUESTIONS") {
+    const noun = pluralize(importedCount, "question", "questions");
+    actionDescription =
+      preview.assignToExamination && preview.examinationTitle
+        ? `Imported ${importedCount} ${noun} into the question bank and assigned them to "${preview.examinationTitle}".`
+        : `Imported ${importedCount} ${noun} into your question bank.`;
+  } else {
+    const noun = pluralize(importedCount, "candidate", "candidates");
+    const targetTitle = preview.examinationTitle ?? "the examination";
+    actionDescription = `Enrolled ${importedCount} ${noun} into "${targetTitle}".`;
+  }
+
+  if (skippedExistingCount <= 0) {
+    return actionDescription;
+  }
+
+  const recordNoun = pluralize(skippedExistingCount, "record", "records");
+  return `${actionDescription} Skipped ${skippedExistingCount} existing ${recordNoun}.`;
+}
+
+async function persistValidatedQuestions(
+  transaction: DbExecutor,
+  examinerId: string,
+  preview: BulkImportPreview,
+  validatedQuestions: ValidatedQuestionRow[],
+): Promise<number> {
+  const validItems = validatedQuestions.filter(
+    (row) => row.previewRow.status === "VALID" && row.questionInput,
+  );
+
+  const insertedQuestions = await transaction
+    .insert(questions)
+    .values(
+      validItems.map((item) => ({
+        ...questionInputValues(item.questionInput!),
+        examinerId,
+      })),
+    )
+    .returning({ id: questions.id, marks: questions.marks });
+
+  if (preview.examinationId && preview.assignToExamination) {
+    const existingAssignments = await transaction
+      .select({ position: examinationQuestions.position })
+      .from(examinationQuestions)
+      .where(eq(examinationQuestions.examinationId, preview.examinationId));
+
+    const startPosition =
+      existingAssignments.reduce(
+        (max, item) => Math.max(max, item.position),
+        0,
+      ) + 1;
+
+    await transaction.insert(examinationQuestions).values(
+      insertedQuestions.map((question, index) => ({
+        examinationId: preview.examinationId!,
+        questionId: question.id,
+        position: startPosition + index,
+        marks: question.marks,
+      })),
+    );
+
+    const allMarks = await transaction
+      .select({ marks: examinationQuestions.marks })
+      .from(examinationQuestions)
+      .where(eq(examinationQuestions.examinationId, preview.examinationId));
+
+    await transaction
+      .update(examinations)
+      .set({
+        totalMarks: allMarks.reduce((sum, item) => sum + item.marks, 0),
+        updatedAt: new Date(),
+      })
+      .where(eq(examinations.id, preview.examinationId));
+  }
+
+  return insertedQuestions.length;
+}
+
+async function persistValidatedCandidates(
+  transaction: DbExecutor,
+  examinationId: string,
+  validatedCandidates: ValidatedCandidateRow[],
+): Promise<number> {
+  const validCandidateIds = validatedCandidates
+    .filter((row) => row.previewRow.status === "VALID" && row.candidateId)
+    .map((row) => row.candidateId!);
+
+  const insertedEnrollments = await transaction
+    .insert(examinationEnrollments)
+    .values(
+      validCandidateIds.map((candidateId) => ({
+        examinationId,
+        candidateId,
+      })),
+    )
+    .onConflictDoNothing({
+      target: [
+        examinationEnrollments.examinationId,
+        examinationEnrollments.candidateId,
+      ],
+    })
+    .returning({ id: examinationEnrollments.id });
+
+  if (insertedEnrollments.length !== validCandidateIds.length) {
+    throw new ImportServiceError(
+      "concurrent_enrollment_conflict",
+      "Enrollment state changed while committing. Preview the file again to inspect current enrollments.",
+      409,
+    );
+  }
+
+  return insertedEnrollments.length;
+}
+
+async function recordRejectedImportJob(
+  transaction: DbExecutor,
+  examinerId: string,
+  idempotencyKey: string,
+  preview: BulkImportPreview,
+): Promise<string> {
+  const summary: BulkImportJobSummary = {
+    assignedToExamination: false,
+    skippedExistingCount: 0,
+    withinFileDuplicateCount: preview.withinFileDuplicateRecords,
+    errorSample: buildErrorSample(preview),
+    message:
+      preview.blockingReasons[0] ??
+      "Import rejected during server validation; no records were committed.",
+  };
+
+  const [rejectedJob] = await transaction
+    .insert(bulkImportJobs)
+    .values({
+      examinerId,
+      examinationId: preview.examinationId,
+      importType: preview.importType,
+      format: preview.format,
+      duplicatePolicy: preview.duplicatePolicy,
+      originalFilename: preview.originalFilename,
+      idempotencyKey,
+      payloadHash: preview.payloadHash,
+      totalRecords: preview.totalRecords,
+      successfulRecords: 0,
+      invalidRecords: preview.invalidRecords,
+      duplicateRecords: preview.duplicateRecords,
+      outcome: "REJECTED",
+      summary,
+    })
+    .returning({ id: bulkImportJobs.id });
+
+  return rejectedJob.id;
+}
+
+async function findExistingIdempotentJob(
+  examinerId: string,
+  idempotencyKey: string,
+  payloadHash: string,
+): Promise<BulkImportCommitResult | null> {
+  const [existing] = await db
+    .select({
+      job: bulkImportJobs,
+      examinerEmail: users.email,
+      examinationTitle: examinations.title,
+    })
+    .from(bulkImportJobs)
+    .innerJoin(users, eq(bulkImportJobs.examinerId, users.id))
+    .leftJoin(examinations, eq(bulkImportJobs.examinationId, examinations.id))
+    .where(
+      and(
+        eq(bulkImportJobs.examinerId, examinerId),
+        eq(bulkImportJobs.idempotencyKey, idempotencyKey),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) return null;
+  if (existing.job.payloadHash !== payloadHash) {
+    throw new ImportServiceError(
+      "idempotency_key_conflict",
+      "This confirmation key was already used for a different import payload.",
+      409,
+    );
+  }
+  return {
+    replayed: true,
+    committed: isOutcomeCommitted(existing.job.outcome),
+    importJob: mapHistoryRow(existing),
+  };
+}
+
 export async function previewBulkImport(input: {
   examinerId: string;
   importType: string;
@@ -628,6 +862,166 @@ export async function previewBulkImport(input: {
   });
 
   return preview;
+}
+
+async function persistImportEntities(
+  transaction: DbExecutor,
+  examinerId: string,
+  evaluated: Awaited<ReturnType<typeof evaluateImportAgainstDb>>,
+): Promise<number> {
+  const { preview } = evaluated;
+  if (preview.importType === "QUESTIONS" && evaluated.validatedQuestions) {
+    return persistValidatedQuestions(
+      transaction,
+      examinerId,
+      preview,
+      evaluated.validatedQuestions,
+    );
+  }
+  if (
+    preview.importType === "CANDIDATES" &&
+    evaluated.validatedCandidates &&
+    preview.examinationId
+  ) {
+    return persistValidatedCandidates(
+      transaction,
+      preview.examinationId,
+      evaluated.validatedCandidates,
+    );
+  }
+  return 0;
+}
+
+async function runCommitTransaction(input: {
+  examinerId: string;
+  normalized: ReturnType<typeof buildValidatedImportRequest>;
+  idempotencyKey: string;
+  payloadHash: string;
+  expectedPreviewStateHash: string | null;
+  bytes: Uint8Array;
+  filename: string;
+  mimeType?: string | null;
+}) {
+  return db.transaction(async (transaction) => {
+    if (input.normalized.importType === "QUESTIONS") {
+      const lockKey = `bulk_import_questions:${input.examinerId}`;
+      await transaction.execute(
+        drizzleSql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`,
+      );
+    }
+
+    const [existingInTx] = await transaction
+      .select({
+        id: bulkImportJobs.id,
+        payloadHash: bulkImportJobs.payloadHash,
+        outcome: bulkImportJobs.outcome,
+      })
+      .from(bulkImportJobs)
+      .where(
+        and(
+          eq(bulkImportJobs.examinerId, input.examinerId),
+          eq(bulkImportJobs.idempotencyKey, input.idempotencyKey),
+        ),
+      )
+      .limit(1);
+
+    if (existingInTx) {
+      if (existingInTx.payloadHash !== input.payloadHash) {
+        throw new ImportServiceError(
+          "idempotency_key_conflict",
+          "This confirmation key was already used for a different import payload.",
+          409,
+        );
+      }
+      return {
+        jobId: existingInTx.id,
+        replayed: true,
+        committed: isOutcomeCommitted(existingInTx.outcome),
+        preview: undefined,
+      };
+    }
+
+    const evaluated = await evaluateImportAgainstDb({
+      executor: transaction,
+      examinerId: input.examinerId,
+      ...input.normalized,
+      bytes: input.bytes,
+      filename: input.filename,
+      mimeType: input.mimeType,
+      lockForUpdate: true,
+    });
+
+    const { preview } = evaluated;
+
+    if (
+      input.expectedPreviewStateHash &&
+      preview.previewStateHash !== input.expectedPreviewStateHash
+    ) {
+      throw new ImportServiceError(
+        "payload_changed",
+        "Existing records changed since your preview. Run preview again to inspect the current rows before confirming.",
+        409,
+      );
+    }
+
+    if (!preview.canCommit) {
+      const jobId = await recordRejectedImportJob(
+        transaction,
+        input.examinerId,
+        input.idempotencyKey,
+        preview,
+      );
+      return { jobId, replayed: false, committed: false, preview };
+    }
+
+    const importedCount = await persistImportEntities(
+      transaction,
+      input.examinerId,
+      evaluated,
+    );
+
+    const skippedExistingCount = preview.existingDuplicateRecords;
+    const outcome: BulkImportOutcome =
+      skippedExistingCount > 0 ? "COMPLETED_WITH_SKIPS" : "COMPLETED";
+    const summary: BulkImportJobSummary = {
+      assignedToExamination: preview.assignToExamination,
+      skippedExistingCount,
+      withinFileDuplicateCount: 0,
+      errorSample: [],
+      message: buildCommitSuccessMessage(
+        preview,
+        importedCount,
+        skippedExistingCount,
+      ),
+    };
+
+    const [createdJob] = await transaction
+      .insert(bulkImportJobs)
+      .values({
+        examinerId: input.examinerId,
+        examinationId: preview.examinationId,
+        importType: preview.importType,
+        format: preview.format,
+        duplicatePolicy: preview.duplicatePolicy,
+        originalFilename: preview.originalFilename,
+        idempotencyKey: input.idempotencyKey,
+        payloadHash: preview.payloadHash,
+        totalRecords: preview.totalRecords,
+        successfulRecords: importedCount,
+        invalidRecords: 0,
+        duplicateRecords: preview.duplicateRecords,
+        outcome,
+        summary,
+      })
+      .returning({ id: bulkImportJobs.id });
+
+    return {
+      jobId: createdJob.id,
+      replayed: false,
+      committed: true,
+      preview: undefined,
+    };
+  });
 }
 
 export async function commitBulkImport(input: {
@@ -655,35 +1049,15 @@ export async function commitBulkImport(input: {
   }
   const idempotencyKey = parsedKey.data;
 
-  let expectedPayloadHash: string | null = null;
-  if (input.expectedPayloadHash) {
-    const parsedHash = payloadHashSchema.safeParse(input.expectedPayloadHash);
-    if (!parsedHash.success) {
-      throw new ImportServiceError(
-        "invalid_payload_hash",
-        "Preview verification fingerprint is malformed.",
-        400,
-      );
-    }
-    expectedPayloadHash = parsedHash.data;
-  }
+  const expectedPayloadHash = parseOptionalSha256Hash(
+    input.expectedPayloadHash,
+    "Preview verification fingerprint is malformed.",
+  );
+  const expectedPreviewStateHash = parseOptionalSha256Hash(
+    input.expectedPreviewStateHash,
+    "Preview state fingerprint is malformed.",
+  );
 
-  let expectedPreviewStateHash: string | null = null;
-  if (input.expectedPreviewStateHash) {
-    const parsedStateHash = payloadHashSchema.safeParse(
-      input.expectedPreviewStateHash,
-    );
-    if (!parsedStateHash.success) {
-      throw new ImportServiceError(
-        "invalid_payload_hash",
-        "Preview state fingerprint is malformed.",
-        400,
-      );
-    }
-    expectedPreviewStateHash = parsedStateHash.data;
-  }
-
-  // Pre-parse once to verify payload hash before acquiring locks
   const preParsed = parseImportFile({
     bytes: input.bytes,
     filename: input.filename,
@@ -707,290 +1081,23 @@ export async function commitBulkImport(input: {
     );
   }
 
-  const checkExistingIdempotentJob = async () => {
-    const [existing] = await db
-      .select({
-        job: bulkImportJobs,
-        examinerEmail: users.email,
-        examinationTitle: examinations.title,
-      })
-      .from(bulkImportJobs)
-      .innerJoin(users, eq(bulkImportJobs.examinerId, users.id))
-      .leftJoin(examinations, eq(bulkImportJobs.examinationId, examinations.id))
-      .where(
-        and(
-          eq(bulkImportJobs.examinerId, input.examinerId),
-          eq(bulkImportJobs.idempotencyKey, idempotencyKey),
-        ),
-      )
-      .limit(1);
-
-    if (!existing) return null;
-    if (existing.job.payloadHash !== payloadHash) {
-      throw new ImportServiceError(
-        "idempotency_key_conflict",
-        "This confirmation key was already used for a different import payload.",
-        409,
-      );
-    }
-    return {
-      replayed: true,
-      committed: isOutcomeCommitted(existing.job.outcome),
-      importJob: mapHistoryRow(existing),
-    };
-  };
-
-  const replayBeforeTx = await checkExistingIdempotentJob();
+  const replayBeforeTx = await findExistingIdempotentJob(
+    input.examinerId,
+    idempotencyKey,
+    payloadHash,
+  );
   if (replayBeforeTx) return replayBeforeTx;
 
   try {
-    const txResult = await db.transaction(async (transaction) => {
-      // Serialize concurrent question-bank commits for the same examiner so
-      // duplicate questions cannot slip past fingerprint checks concurrently.
-      if (normalized.importType === "QUESTIONS") {
-        await transaction.execute(
-          drizzleSql`SELECT pg_advisory_xact_lock(hashtext(${`bulk_import_questions:${input.examinerId}`}))`,
-        );
-      }
-
-      // Re-check idempotency inside transaction
-      const [existingInTx] = await transaction
-        .select({
-          id: bulkImportJobs.id,
-          payloadHash: bulkImportJobs.payloadHash,
-          outcome: bulkImportJobs.outcome,
-        })
-        .from(bulkImportJobs)
-        .where(
-          and(
-            eq(bulkImportJobs.examinerId, input.examinerId),
-            eq(bulkImportJobs.idempotencyKey, idempotencyKey),
-          ),
-        )
-        .limit(1);
-
-      if (existingInTx) {
-        if (existingInTx.payloadHash !== payloadHash) {
-          throw new ImportServiceError(
-            "idempotency_key_conflict",
-            "This confirmation key was already used for a different import payload.",
-            409,
-          );
-        }
-        return {
-          jobId: existingInTx.id,
-          replayed: true,
-          committed: isOutcomeCommitted(existingInTx.outcome),
-          preview: undefined,
-        };
-      }
-
-      // Full server-side revalidation under transaction & examination/bank lock
-      const evaluated = await evaluateImportAgainstDb({
-        executor: transaction,
-        examinerId: input.examinerId,
-        ...normalized,
-        bytes: input.bytes,
-        filename: input.filename,
-        mimeType: input.mimeType,
-        lockForUpdate: true,
-      });
-
-      const { preview } = evaluated;
-
-      // Ensure database state (e.g. enrollments or question bank duplicates)
-      // has not shifted between preview and confirmation.
-      if (
-        expectedPreviewStateHash &&
-        preview.previewStateHash !== expectedPreviewStateHash
-      ) {
-        throw new ImportServiceError(
-          "payload_changed",
-          "Existing records changed since your preview. Run preview again to inspect the current rows before confirming.",
-          409,
-        );
-      }
-
-      // All-or-nothing rule: commit zero entity records if anything blocks commit
-      if (!preview.canCommit) {
-        const summary: BulkImportJobSummary = {
-          assignedToExamination: false,
-          skippedExistingCount: 0,
-          withinFileDuplicateCount: preview.withinFileDuplicateRecords,
-          errorSample: buildErrorSample(preview),
-          message:
-            preview.blockingReasons[0] ??
-            "Import rejected during server validation; no records were committed.",
-        };
-        const [rejectedJob] = await transaction
-          .insert(bulkImportJobs)
-          .values({
-            examinerId: input.examinerId,
-            examinationId: preview.examinationId,
-            importType: preview.importType,
-            format: preview.format,
-            duplicatePolicy: preview.duplicatePolicy,
-            originalFilename: preview.originalFilename,
-            idempotencyKey,
-            payloadHash: preview.payloadHash,
-            totalRecords: preview.totalRecords,
-            successfulRecords: 0,
-            invalidRecords: preview.invalidRecords,
-            duplicateRecords: preview.duplicateRecords,
-            outcome: "REJECTED",
-            summary,
-          })
-          .returning({ id: bulkImportJobs.id });
-
-        return {
-          jobId: rejectedJob.id,
-          replayed: false,
-          committed: false,
-          preview,
-        };
-      }
-
-      let importedCount = 0;
-
-      if (preview.importType === "QUESTIONS" && evaluated.validatedQuestions) {
-        const validItems = evaluated.validatedQuestions.filter(
-          (row) => row.previewRow.status === "VALID" && row.questionInput,
-        );
-
-        const insertedQuestions = await transaction
-          .insert(questions)
-          .values(
-            validItems.map((item) => ({
-              ...questionInputValues(item.questionInput!),
-              examinerId: input.examinerId,
-            })),
-          )
-          .returning({ id: questions.id, marks: questions.marks });
-
-        importedCount = insertedQuestions.length;
-
-        if (preview.examinationId && preview.assignToExamination) {
-          const existingAssignments = await transaction
-            .select({ position: examinationQuestions.position })
-            .from(examinationQuestions)
-            .where(eq(examinationQuestions.examinationId, preview.examinationId));
-
-          const startPosition =
-            existingAssignments.reduce(
-              (max, item) => Math.max(max, item.position),
-              0,
-            ) + 1;
-
-          await transaction.insert(examinationQuestions).values(
-            insertedQuestions.map((question, index) => ({
-              examinationId: preview.examinationId!,
-              questionId: question.id,
-              position: startPosition + index,
-              marks: question.marks,
-            })),
-          );
-
-          const allMarks = await transaction
-            .select({ marks: examinationQuestions.marks })
-            .from(examinationQuestions)
-            .where(eq(examinationQuestions.examinationId, preview.examinationId));
-
-          await transaction
-            .update(examinations)
-            .set({
-              totalMarks: allMarks.reduce((sum, item) => sum + item.marks, 0),
-              updatedAt: new Date(),
-            })
-            .where(eq(examinations.id, preview.examinationId));
-        }
-      } else if (
-        preview.importType === "CANDIDATES" &&
-        evaluated.validatedCandidates &&
-        preview.examinationId
-      ) {
-        const validCandidateIds = evaluated.validatedCandidates
-          .filter(
-            (row) => row.previewRow.status === "VALID" && row.candidateId,
-          )
-          .map((row) => row.candidateId!);
-
-        const insertedEnrollments = await transaction
-          .insert(examinationEnrollments)
-          .values(
-            validCandidateIds.map((candidateId) => ({
-              examinationId: preview.examinationId!,
-              candidateId,
-            })),
-          )
-          .onConflictDoNothing({
-            target: [
-              examinationEnrollments.examinationId,
-              examinationEnrollments.candidateId,
-            ],
-          })
-          .returning({ id: examinationEnrollments.id });
-
-        if (insertedEnrollments.length !== validCandidateIds.length) {
-          throw new ImportServiceError(
-            "concurrent_enrollment_conflict",
-            "Enrollment state changed while committing. Preview the file again to inspect current enrollments.",
-            409,
-          );
-        }
-
-        importedCount = insertedEnrollments.length;
-      }
-
-      const skippedExistingCount = preview.existingDuplicateRecords;
-      const outcome: BulkImportOutcome =
-        skippedExistingCount > 0 ? "COMPLETED_WITH_SKIPS" : "COMPLETED";
-
-      const actionDescription =
-        preview.importType === "QUESTIONS"
-          ? preview.assignToExamination && preview.examinationTitle
-            ? `Imported ${importedCount} ${importedCount === 1 ? "question" : "questions"} into the question bank and assigned them to "${preview.examinationTitle}".`
-            : `Imported ${importedCount} ${importedCount === 1 ? "question" : "questions"} into your question bank.`
-          : `Enrolled ${importedCount} ${importedCount === 1 ? "candidate" : "candidates"} into "${preview.examinationTitle ?? "the examination"}".`;
-
-      const skipSuffix =
-        skippedExistingCount > 0
-          ? ` Skipped ${skippedExistingCount} existing ${skippedExistingCount === 1 ? "record" : "records"}.`
-          : "";
-
-      const summary: BulkImportJobSummary = {
-        assignedToExamination: preview.assignToExamination,
-        skippedExistingCount,
-        withinFileDuplicateCount: 0,
-        errorSample: [],
-        message: `${actionDescription}${skipSuffix}`,
-      };
-
-      const [createdJob] = await transaction
-        .insert(bulkImportJobs)
-        .values({
-          examinerId: input.examinerId,
-          examinationId: preview.examinationId,
-          importType: preview.importType,
-          format: preview.format,
-          duplicatePolicy: preview.duplicatePolicy,
-          originalFilename: preview.originalFilename,
-          idempotencyKey,
-          payloadHash: preview.payloadHash,
-          totalRecords: preview.totalRecords,
-          successfulRecords: importedCount,
-          invalidRecords: 0,
-          duplicateRecords: preview.duplicateRecords,
-          outcome,
-          summary,
-        })
-        .returning({ id: bulkImportJobs.id });
-
-      return {
-        jobId: createdJob.id,
-        replayed: false,
-        committed: true,
-        preview: undefined,
-      };
+    const txResult = await runCommitTransaction({
+      examinerId: input.examinerId,
+      normalized,
+      idempotencyKey,
+      payloadHash,
+      expectedPreviewStateHash,
+      bytes: input.bytes,
+      filename: input.filename,
+      mimeType: input.mimeType,
     });
 
     const importJob = await fetchImportHistoryRowById(
@@ -1013,7 +1120,11 @@ export async function commitBulkImport(input: {
     };
   } catch (error) {
     if (isIdempotencyUniqueViolation(error)) {
-      const replayAfterRace = await checkExistingIdempotentJob();
+      const replayAfterRace = await findExistingIdempotentJob(
+        input.examinerId,
+        idempotencyKey,
+        payloadHash,
+      );
       if (replayAfterRace) return replayAfterRace;
     }
     throw error;

@@ -188,76 +188,95 @@ function decodeUtf8Bytes(bytes: Uint8Array): string {
   }
 }
 
-function computeCsvDataStartLines(text: string): number[] {
-  const startLines: number[] = [];
-  let line = 1;
-  let recordStartLine = 1;
-  let inQuotes = false;
-  let atFieldStart = true;
-  let hasNonWhitespace = false;
-  let seenHeader = false;
+type CsvLineScanState = {
+  line: number;
+  recordStartLine: number;
+  inQuotes: boolean;
+  atFieldStart: boolean;
+  hasNonWhitespace: boolean;
+  seenHeader: boolean;
+  startLines: number[];
+};
 
-  const finalizeRecord = () => {
-    if (hasNonWhitespace) {
-      if (!seenHeader) {
-        seenHeader = true;
-      } else {
-        startLines.push(recordStartLine);
-      }
+function finalizeCsvRecordLine(state: CsvLineScanState) {
+  if (state.hasNonWhitespace) {
+    if (!state.seenHeader) {
+      state.seenHeader = true;
+    } else {
+      state.startLines.push(state.recordStartLine);
     }
-    hasNonWhitespace = false;
-    atFieldStart = true;
+  }
+  state.hasNonWhitespace = false;
+  state.atFieldStart = true;
+}
+
+function advanceQuotedCsvChar(
+  text: string,
+  index: number,
+  state: CsvLineScanState,
+): number {
+  const ch = text[index];
+  state.hasNonWhitespace = true;
+  if (ch === '"') {
+    if (text[index + 1] === '"') return index + 1;
+    state.inQuotes = false;
+    return index;
+  }
+  if (ch === "\n") {
+    state.line += 1;
+  }
+  return index;
+}
+
+function advanceUnquotedCsvChar(ch: string, state: CsvLineScanState) {
+  if (ch === '"' && state.atFieldStart) {
+    state.inQuotes = true;
+    state.hasNonWhitespace = true;
+    state.atFieldStart = false;
+    return;
+  }
+  if (ch === "\n") {
+    finalizeCsvRecordLine(state);
+    state.line += 1;
+    state.recordStartLine = state.line;
+    return;
+  }
+  if (ch === ",") {
+    state.hasNonWhitespace = true;
+    state.atFieldStart = true;
+    return;
+  }
+  if (ch !== " " && ch !== "\t") {
+    state.hasNonWhitespace = true;
+    state.atFieldStart = false;
+  }
+}
+
+function computeCsvDataStartLines(text: string): number[] {
+  const state: CsvLineScanState = {
+    line: 1,
+    recordStartLine: 1,
+    inQuotes: false,
+    atFieldStart: true,
+    hasNonWhitespace: false,
+    seenHeader: false,
+    startLines: [],
   };
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
-
-    if (!hasNonWhitespace && ch !== "\n" && ch !== " " && ch !== "\t") {
-      recordStartLine = line;
+    if (!state.hasNonWhitespace && ch !== "\n" && ch !== " " && ch !== "\t") {
+      state.recordStartLine = state.line;
     }
-
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else if (ch === "\n") {
-        line += 1;
-      }
-      hasNonWhitespace = true;
-      continue;
-    }
-
-    if (ch === '"' && atFieldStart) {
-      inQuotes = true;
-      hasNonWhitespace = true;
-      atFieldStart = false;
-      continue;
-    }
-
-    if (ch === "\n") {
-      finalizeRecord();
-      line += 1;
-      recordStartLine = line;
-      continue;
-    }
-
-    if (ch === ",") {
-      hasNonWhitespace = true;
-      atFieldStart = true;
-      continue;
-    }
-
-    if (ch !== " " && ch !== "\t") {
-      hasNonWhitespace = true;
-      atFieldStart = false;
+    if (state.inQuotes) {
+      i = advanceQuotedCsvChar(text, i, state);
+    } else {
+      advanceUnquotedCsvChar(ch, state);
     }
   }
 
-  finalizeRecord();
-  return startLines;
+  finalizeCsvRecordLine(state);
+  return state.startLines;
 }
 
 function parseCsvRecords(text: string): ParsedSourceRecord[] {
