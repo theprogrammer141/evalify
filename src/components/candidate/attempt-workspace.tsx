@@ -23,7 +23,14 @@ import {
   WifiOff,
 } from "lucide-react";
 import Link from "next/link";
+import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
+import {
+  AnimatedCollapse,
+  AnimatedProgressBar,
+  EVALIFY_EASE,
+} from "@/components/ui/motion";
+import { useToast } from "@/components/feedback-provider";
 import type {
   AttemptAnswerValue,
   CandidateAttempt,
@@ -117,6 +124,7 @@ export function AttemptWorkspace({
   candidateId: string;
   initialAttempt: CandidateAttempt;
 }) {
+  const toast = useToast();
   const [attempt, setAttempt] = useState(initialAttempt);
   const [progress, setProgress] = useState<ProgressMap>(() =>
     toProgressMap(initialAttempt),
@@ -842,7 +850,7 @@ export function AttemptWorkspace({
 
   if (!currentQuestion || !currentProgress) {
     return (
-      <div className="rounded-2xl border border-destructive/30 bg-background p-8">
+      <div className="rounded-2xl border border-destructive/30 bg-card p-8 shadow-2xs">
         <h1 className="font-heading text-2xl font-semibold">
           Attempt data is unavailable
         </h1>
@@ -855,24 +863,30 @@ export function AttemptWorkspace({
   }
 
   return (
-    <section className="py-2 sm:py-4">
+    <section className="py-1 sm:py-2">
       <div className="mb-6 flex flex-col gap-5 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <Link
-            className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
             href="/candidate"
           >
             <ArrowLeft aria-hidden="true" className="size-4" />
             Your examinations
           </Link>
-          <p className="mt-5 text-sm font-medium text-primary">
+          <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-primary">
             Examination attempt
           </p>
-          <h1 className="mt-2 max-w-3xl font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
+          <h1 className="mt-1.5 max-w-3xl font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
             {attempt.examTitle}
           </h1>
         </div>
-        <div className="flex items-center justify-between gap-5 rounded-xl border border-border bg-background px-4 py-3 sm:min-w-64">
+        <div
+          className={`flex items-center justify-between gap-5 rounded-2xl border px-5 py-3.5 shadow-2xs transition-colors sm:min-w-64 ${
+            isLowTime && isActive
+              ? "border-destructive/40 bg-destructive-subtle"
+              : "border-border bg-card"
+          }`}
+        >
           <div className="flex items-center gap-3">
             <Clock3
               aria-hidden="true"
@@ -934,7 +948,7 @@ export function AttemptWorkspace({
         </div>
       )}
 
-      <div className="mb-5 flex flex-col gap-3 rounded-xl border border-border bg-background px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-5 flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3" aria-live="polite">
           {online ? (
             <Wifi aria-hidden="true" className="size-4 text-success" />
@@ -951,7 +965,12 @@ export function AttemptWorkspace({
         </div>
         {hasFailed && online && isActive && (
           <Button
-            onClick={() => void reconcile()}
+            loading={reconnecting}
+            loadingText="Syncing…"
+            onClick={() => {
+              toast("Retrying answer sync…", "info", { duration: 2200 });
+              void reconcile();
+            }}
             size="sm"
             type="button"
             variant="outline"
@@ -964,7 +983,7 @@ export function AttemptWorkspace({
 
       {(!online || hasFailed || message) && isActive && (
         <div
-          className="mb-5 flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 text-sm leading-6"
+          className="mb-5 flex items-start gap-3 rounded-xl border border-warning/40 bg-warning-subtle px-4 py-3 text-sm leading-6"
           role="status"
         >
           <AlertTriangle
@@ -981,7 +1000,7 @@ export function AttemptWorkspace({
       {announcements.length > 0 && (
         <section
           aria-label="Examiner announcements"
-          className="mb-6 rounded-xl border border-border bg-background px-5 py-4"
+          className="mb-6 rounded-2xl border border-primary/25 bg-card px-5 py-4 shadow-2xs"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1036,22 +1055,28 @@ export function AttemptWorkspace({
       )}
 
       {attempt.instructions && (
-        <details className="mb-6 rounded-xl border border-border bg-background px-5 py-4">
+        <details className="mb-6 rounded-2xl border border-border bg-card px-5 py-4 shadow-2xs">
           <summary className="cursor-pointer font-medium">
             Examination instructions
           </summary>
-          <p className="mt-3 whitespace-pre-wrap text-base leading-7 text-muted-foreground">
+          <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-muted-foreground sm:text-base">
             {attempt.instructions}
           </p>
         </details>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_310px]">
         <div className="min-w-0">
-          <article
-            aria-labelledby={`question-${currentQuestion.id}`}
-            className="rounded-2xl border border-border bg-background p-5 sm:p-8"
-          >
+          <AnimatePresence initial={false} mode="wait">
+            <motion.article
+              animate={{ opacity: 1, y: 0 }}
+              aria-labelledby={`question-${currentQuestion.id}`}
+              className="rounded-2xl border border-border bg-card p-5 shadow-2xs sm:p-8"
+              exit={{ opacity: 0, y: -4 }}
+              initial={{ opacity: 0, y: 4 }}
+              key={currentQuestion.id}
+              transition={{ duration: 0.14, ease: EVALIFY_EASE }}
+            >
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">
@@ -1256,11 +1281,12 @@ export function AttemptWorkspace({
                 ) : null}
               </div>
             </div>
-          </article>
+          </motion.article>
+          </AnimatePresence>
         </div>
 
         <aside className="space-y-5">
-          <section className="rounded-2xl border border-border bg-background p-5">
+          <section className="rounded-2xl border border-border bg-card p-5 shadow-2xs">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-heading text-lg font-semibold">
@@ -1271,11 +1297,17 @@ export function AttemptWorkspace({
                 </p>
               </div>
               {reviewCount > 0 && (
-                <span className="rounded-full bg-warning/10 px-2.5 py-1 text-xs font-semibold">
+                <span className="rounded-full border border-warning/30 bg-warning-subtle px-2.5 py-1 text-xs font-semibold text-warning">
                   {reviewCount} to review
                 </span>
               )}
             </div>
+            <AnimatedProgressBar
+              className="mt-3.5 h-2"
+              label={progressSummary}
+              max={Math.max(1, questions.length)}
+              value={answeredCount}
+            />
             <div className="mt-5 grid grid-cols-5 gap-2">
               {questions.map((question, index) => {
                 const state = progress[question.id];
@@ -1331,9 +1363,9 @@ export function AttemptWorkspace({
             </div>
           </section>
 
-          <section className="rounded-2xl border border-border bg-background p-5">
+          <section className="rounded-2xl border border-border bg-card p-5 shadow-2xs">
             <div className="flex items-center gap-2">
-              <Settings2 aria-hidden="true" className="size-4 text-muted-foreground" />
+              <Settings2 aria-hidden="true" className="size-4 text-primary" />
               <h2 className="font-heading text-lg font-semibold">
                 Workspace preferences
               </h2>
@@ -1383,12 +1415,12 @@ export function AttemptWorkspace({
             </p>
           </section>
 
-          <section className="rounded-2xl border border-border bg-background p-5">
+          <section className="rounded-2xl border border-border bg-card p-5 shadow-2xs">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <NotebookPen
                   aria-hidden="true"
-                  className="size-4 text-muted-foreground"
+                  className="size-4 text-primary"
                 />
                 <h2 className="font-heading text-lg font-semibold">
                   Scratchpad
@@ -1396,32 +1428,30 @@ export function AttemptWorkspace({
               </div>
               <button
                 aria-expanded={scratchpadOpen}
-                className="min-h-11 px-2 text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="min-h-9 rounded-md px-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 onClick={() => setScratchpadOpen((open) => !open)}
                 type="button"
               >
                 {scratchpadOpen ? "Hide" : "Show"}
               </button>
             </div>
-            {scratchpadOpen && (
-              <>
-                <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                  Rough work only. Notes stay in this browser and are never sent
-                  with your answers.
-                </p>
-                <label className="sr-only" htmlFor="attempt-scratchpad">
-                  Scratchpad notes
-                </label>
-                <textarea
-                  className="mt-4 min-h-40 w-full resize-y rounded-xl border border-input bg-background px-3 py-2 text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:bg-surface-muted"
-                  disabled={!isActive}
-                  id="attempt-scratchpad"
-                  onChange={(event) => setScratchpad(event.target.value)}
-                  placeholder="Use this space for rough work"
-                  value={scratchpad}
-                />
-              </>
-            )}
+            <AnimatedCollapse open={scratchpadOpen}>
+              <p className="mt-2 text-sm leading-6 text-muted-foreground">
+                Rough work only. Notes stay in this browser and are never sent
+                with your answers.
+              </p>
+              <label className="sr-only" htmlFor="attempt-scratchpad">
+                Scratchpad notes
+              </label>
+              <textarea
+                className="mt-4 min-h-40 w-full resize-y rounded-xl border border-input bg-background px-3 py-2 text-sm leading-6 outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/25 disabled:bg-surface-muted"
+                disabled={!isActive}
+                id="attempt-scratchpad"
+                onChange={(event) => setScratchpad(event.target.value)}
+                placeholder="Use this space for rough work"
+                value={scratchpad}
+              />
+            </AnimatedCollapse>
           </section>
           {storageError && (
             <p className="text-sm leading-6 text-warning" role="status">
@@ -1430,7 +1460,7 @@ export function AttemptWorkspace({
           )}
 
           {isActive && (
-            <section className="rounded-2xl border border-border bg-background p-5">
+            <section className="rounded-2xl border border-border bg-card p-5 shadow-2xs">
               <h2 className="font-heading text-lg font-semibold">
                 Ready to finish?
               </h2>
@@ -1465,58 +1495,70 @@ export function AttemptWorkspace({
         )}
       </div>
 
-      {submitDialogOpen && isActive && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
-        >
-          <section
-            aria-labelledby="submit-title"
-            aria-modal="true"
-            className="w-full max-w-lg rounded-2xl border border-border bg-background p-6 shadow-xl"
-            ref={submitDialogRef}
-            role="alertdialog"
-            tabIndex={-1}
+      <AnimatePresence>
+        {submitDialogOpen && isActive ? (
+          <motion.div
+            animate={{ opacity: 1 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[3px]"
+            exit={{ opacity: 0 }}
+            initial={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: EVALIFY_EASE }}
           >
-            <h2
-              className="font-heading text-2xl font-semibold"
-              id="submit-title"
+            <motion.section
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              aria-labelledby="submit-title"
+              aria-modal="true"
+              className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-2xl sm:p-7"
+              exit={{ opacity: 0, scale: 0.97, y: 6 }}
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              ref={submitDialogRef}
+              role="alertdialog"
+              tabIndex={-1}
+              transition={{ duration: 0.2, ease: EVALIFY_EASE }}
             >
-              Submit this examination?
-            </h2>
-            <p className="mt-3 text-base leading-7 text-muted-foreground">
-              You have answered {answeredCount} of {questions.length} questions;
-              {` ${questions.length - answeredCount} unanswered and `}
-              {reviewCount} marked for review. After submission, your answers
-              cannot be changed.
-            </p>
-            {(hasPending || hasFailed || !online) && (
-              <p className="mt-4 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm leading-6">
-                Some changes are not confirmed by the server. They are not
-                guaranteed to survive a connection or device failure and will
-                not be included unless the server confirms them before
-                submission.
+              <h2
+                className="font-heading text-2xl font-semibold"
+                id="submit-title"
+              >
+                Submit this examination?
+              </h2>
+              <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">
+                You have answered {answeredCount} of {questions.length}{" "}
+                questions;
+                {` ${questions.length - answeredCount} unanswered and `}
+                {reviewCount} marked for review. After submission, your answers
+                cannot be changed.
               </p>
-            )}
-            <div className="mt-6 flex flex-col-reverse justify-end gap-3 sm:flex-row">
-              <Button
-                disabled={submitting}
-                onClick={() => setSubmitDialogOpen(false)}
-                type="button"
-                variant="outline"
-              >
-                Keep working
-              </Button>
-              <Button
-                disabled={submitting}
-                onClick={() => void finalize(true)}
-                type="button"
-              >
-                {submitting ? "Submitting…" : "Submit examination"}
-              </Button>
-            </div>
-          </section>
-        </div>
-      )}
+              {(hasPending || hasFailed || !online) && (
+                <p className="mt-4 rounded-xl border border-warning/40 bg-warning-subtle p-3.5 text-sm leading-6">
+                  Some changes are not confirmed by the server. They are not
+                  guaranteed to survive a connection or device failure and will
+                  not be included unless the server confirms them before
+                  submission.
+                </p>
+              )}
+              <div className="mt-6 flex flex-col-reverse justify-end gap-2.5 sm:flex-row">
+                <Button
+                  disabled={submitting}
+                  onClick={() => setSubmitDialogOpen(false)}
+                  type="button"
+                  variant="outline"
+                >
+                  Keep working
+                </Button>
+                <Button
+                  loading={submitting}
+                  loadingText="Submitting…"
+                  onClick={() => void finalize(true)}
+                  type="button"
+                >
+                  Submit examination
+                </Button>
+              </div>
+            </motion.section>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </section>
   );
 }

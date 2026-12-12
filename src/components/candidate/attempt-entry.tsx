@@ -4,8 +4,14 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorMessage } from "@/components/ui/error-message";
+import { useToast } from "@/components/feedback-provider";
+import {
+  ApiClientError,
+  apiFetch,
+  resolveApiErrorMessage,
+} from "@/lib/http/client";
 
 export function AttemptEntry({
   examinationId,
@@ -15,96 +21,126 @@ export function AttemptEntry({
   available: boolean;
 }) {
   const router = useRouter();
+  const toast = useToast();
+  const [checkNonce, setCheckNonce] = useState(0);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void fetch(`/api/v1/candidate/examinations/${examinationId}/attempt`, {
-      cache: "no-store",
-    })
-      .then(async (response) => {
-        if (response.status === 404) return null;
-        if (!response.ok) throw new Error("Could not check the existing attempt.");
-        return (await response.json()) as { attempt: { id: string } };
-      })
+    void apiFetch<{ attempt?: { id: string } }>(
+      `/api/v1/candidate/examinations/${examinationId}/attempt`,
+      { cache: "no-store" },
+    )
       .then((result) => {
         if (!active) return;
-        if (result?.attempt.id) {
+        if (result.attempt?.id) {
           router.replace(`/candidate/attempt/${result.attempt.id}`);
         } else {
           setLoading(false);
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!active) return;
-        setError("Could not check the examination server. Try again.");
+        if (err instanceof ApiClientError && err.status === 404) {
+          setLoading(false);
+          return;
+        }
+        setError(
+          resolveApiErrorMessage(
+            err,
+            {},
+            "Could not check the examination server. Try again.",
+          ),
+        );
         setLoading(false);
       });
 
     return () => {
       active = false;
     };
-  }, [examinationId, router]);
+  }, [examinationId, router, checkNonce]);
+
+  function retryCheck() {
+    setError(null);
+    setLoading(true);
+    setCheckNonce((current) => current + 1);
+  }
 
   async function startAttempt() {
     setError(null);
     setStarting(true);
     try {
-      const response = await fetch(
+      const result = await apiFetch<{ attempt?: { id: string } }>(
         `/api/v1/candidate/examinations/${examinationId}/attempt`,
         { method: "POST" },
       );
-      const result = (await response.json()) as {
-        attempt?: { id: string };
-        error?: string;
-      };
-      if (!response.ok || !result.attempt) {
-        setError(
-          result.error === "exam_not_available"
-            ? "This examination is no longer available to start."
-            : "The examination could not be opened. Try again.",
-        );
-        return;
+      if (!result.attempt) {
+        throw new Error("The examination could not be opened. Try again.");
       }
+      toast("Examination started", "info", {
+        description: "Loading your timed workspace…",
+      });
       router.replace(`/candidate/attempt/${result.attempt.id}`);
-    } catch {
-      setError("Connection lost. The examination was not confirmed as started.");
-    } finally {
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        {
+          exam_not_available: "This examination is no longer available to start.",
+        },
+        "Connection lost. The examination was not confirmed as started.",
+      );
+      setError(msg);
+      toast("Could not start examination", "error", { description: msg });
       setStarting(false);
     }
   }
 
   if (loading) {
     return (
-      <Spinner
-        className="border-t border-border py-6 text-sm text-muted-foreground"
-        label="Checking for an existing attempt"
-      />
+      <div
+        aria-busy="true"
+        aria-label="Checking for an existing attempt"
+        className="space-y-3 border-t border-border pt-6"
+        role="status"
+      >
+        <Skeleton className="h-4 w-72" />
+        <Skeleton className="h-11 w-44 rounded-lg" />
+        <span className="sr-only">Checking for an existing attempt</span>
+      </div>
     );
   }
 
   return (
-    <section className="border-t border-border pt-6">
-      {error && <ErrorMessage className="mb-4">{error}</ErrorMessage>}
+    <section className="space-y-4 border-t border-border pt-6">
+      {error ? (
+        <ErrorMessage
+          onDismiss={() => setError(null)}
+          onRetry={retryCheck}
+          variant="banner"
+        >
+          {error}
+        </ErrorMessage>
+      ) : null}
       <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
         Your answers are recorded by the examination server. The deadline
         continues during connection interruptions.
       </p>
       {available ? (
         <Button
-          className="mt-5"
           disabled={starting}
           loading={starting}
+          loadingText="Opening examination…"
           onClick={() => void startAttempt()}
+          size="lg"
           type="button"
         >
-          {starting ? "Opening examination…" : "Start examination"}
+          Start examination
           <ArrowRight aria-hidden="true" data-icon="inline-end" />
         </Button>
       ) : (
-        <p className="mt-5 text-sm text-muted-foreground">
+        <p className="text-sm font-medium text-muted-foreground">
           This examination is not available to start right now.
         </p>
       )}

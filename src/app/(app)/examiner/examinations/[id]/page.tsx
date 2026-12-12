@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ArrowLeft, Radio, Upload } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   ExaminationContents,
   ExaminationSettingsForm,
@@ -22,6 +25,13 @@ const stateLabels = {
   completed: "Completed",
 } as const;
 
+const stateVariants = {
+  draft: "neutral",
+  upcoming: "primary",
+  ongoing: "success",
+  completed: "outline",
+} as const;
+
 export default async function ExaminationPage({ params }: PageProps) {
   const user = await requirePageRole("EXAMINER");
   const { id } = await params;
@@ -36,78 +46,92 @@ export default async function ExaminationPage({ params }: PageProps) {
   return (
     <AppShell user={user}>
       <div className="space-y-8">
-        <header className="border-b border-border pb-8">
+        <header className="rounded-2xl border border-border bg-card p-6 shadow-2xs sm:p-8">
           <Link
-            className="text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
             href="/examiner"
           >
+            <ArrowLeft aria-hidden="true" className="size-4" />
             Back to examinations
           </Link>
-          <div className="mt-8 flex flex-wrap items-start justify-between gap-5">
+
+          <div className="mt-6 flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-muted-foreground">
+              <p className="text-xs font-semibold uppercase tracking-wider text-primary">
                 Examination setup
               </p>
-              <h1 className="mt-2 break-words font-heading text-4xl tracking-tight sm:text-5xl">
+              <h1 className="mt-1.5 break-words font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
                 {examination.title}
               </h1>
             </div>
-            <span className="border border-border px-3 py-2 text-sm font-medium">
+            <Badge
+              dot={examination.availability === "ongoing"}
+              pulse={examination.availability === "ongoing"}
+              variant={stateVariants[examination.availability]}
+            >
               {stateLabels[examination.availability]}
-            </span>
+            </Badge>
           </div>
-          <div className="mt-6 grid grid-cols-2 gap-4 border-t border-border pt-5 sm:grid-cols-4">
-            <div>
-              <p className="text-sm text-muted-foreground">Questions</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums">
+
+          <div className="mt-6 grid grid-cols-2 gap-3 border-t border-border pt-6 sm:grid-cols-4">
+            <div className="rounded-xl border border-border/70 bg-surface-muted/45 px-4 py-3">
+              <p className="text-xs text-muted-foreground">Questions</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                 {examination.questionCount}
               </p>
             </div>
-            <div>
-              <p className="text-sm text-muted-foreground">Total marks</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums">
+            <div className="rounded-xl border border-border/70 bg-surface-muted/45 px-4 py-3">
+              <p className="text-xs text-muted-foreground">Total marks</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                 {examination.totalMarks}
               </p>
             </div>
-            <div>
-              <p className="text-sm text-muted-foreground">Candidates</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums">
+            <div className="rounded-xl border border-border/70 bg-surface-muted/45 px-4 py-3">
+              <p className="text-xs text-muted-foreground">Candidates</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                 {examination.candidateCount}
               </p>
             </div>
-            <div>
-              <p className="text-sm text-muted-foreground">Duration</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums">
+            <div className="rounded-xl border border-border/70 bg-surface-muted/45 px-4 py-3">
+              <p className="text-xs text-muted-foreground">Duration</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                 {examination.durationMinutes} min
               </p>
             </div>
           </div>
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            {examination.status === "PUBLISHED" ? (
-              <Link
-                className="inline-flex min-h-11 items-center gap-2 bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                href={`/examiner/examinations/${examination.id}/monitor`}
-              >
-                Open monitoring
-              </Link>
-            ) : null}
-            {isMutableForImports ? (
-              <>
-                <Link
-                  className="inline-flex min-h-11 items-center border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
-                  href={`/examiner/imports?type=QUESTIONS&examinationId=${examination.id}`}
-                >
-                  Bulk import questions
-                </Link>
-                <Link
-                  className="inline-flex min-h-11 items-center border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
-                  href={`/examiner/imports?type=CANDIDATES&examinationId=${examination.id}`}
-                >
-                  Bulk import candidates
-                </Link>
-              </>
-            ) : null}
-          </div>
+
+          {examination.status === "PUBLISHED" || isMutableForImports ? (
+            <div className="mt-6 flex flex-wrap items-center gap-2.5">
+              {examination.status === "PUBLISHED" ? (
+                <Button asChild>
+                  <Link href={`/examiner/examinations/${examination.id}/monitor`}>
+                    <Radio aria-hidden="true" className="size-4" />
+                    Open monitoring
+                  </Link>
+                </Button>
+              ) : null}
+              {isMutableForImports ? (
+                <>
+                  <Button asChild variant="outline">
+                    <Link
+                      href={`/examiner/imports?type=QUESTIONS&examinationId=${examination.id}`}
+                    >
+                      <Upload aria-hidden="true" className="size-4" />
+                      Bulk import questions
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline">
+                    <Link
+                      href={`/examiner/imports?type=CANDIDATES&examinationId=${examination.id}`}
+                    >
+                      <Upload aria-hidden="true" className="size-4" />
+                      Bulk import candidates
+                    </Link>
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </header>
 
         <ExaminationSettingsForm examination={examination} />

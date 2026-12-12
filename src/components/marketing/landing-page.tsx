@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ReportVerificationForm } from "@/components/examinations/report-verification-form";
 import { LandingPageRuntime } from "@/components/marketing/landing-page-runtime";
+import { LandingThemeToggle } from "@/components/marketing/landing-theme-toggle";
 
 /* eslint-disable @next/next/no-css-tags -- The design system is served as public assets for its runtime modules. */
 const navigation = [
@@ -24,13 +25,16 @@ function Arrow() {
 
 function BrandImage({ priority = false }: { priority?: boolean }) {
   return (
-    <Image
-      alt=""
-      height={315}
-      priority={priority}
-      src="/evalify-wordmark.png"
-      width={1235}
-    />
+    <span className="landing-brand">
+      <Image
+        alt=""
+        height={24}
+        priority={priority}
+        src="/evalify-mark.png"
+        width={24}
+      />
+      <span>Evalify</span>
+    </span>
   );
 }
 
@@ -279,6 +283,7 @@ export async function LandingPage() {
               ))}
             </nav>
             <div className="nav__actions">
+              <LandingThemeToggle />
               <Link className="btn btn--primary" href="/sign-in">
                 Sign in
               </Link>

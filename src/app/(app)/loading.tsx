@@ -1,9 +1,5 @@
-import { Spinner } from "@/components/ui/spinner";
+import { WorkspaceSkeleton } from "@/components/ui/skeleton";
 
 export default function Loading() {
-  return (
-    <main className="flex min-h-[50vh] items-center justify-center px-6">
-      <Spinner className="text-sm text-muted-foreground" label="Loading page" />
-    </main>
-  );
+  return <WorkspaceSkeleton metrics={3} rows={4} />;
 }

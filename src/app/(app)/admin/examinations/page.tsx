@@ -1,5 +1,10 @@
 import Link from "next/link";
+import { ArrowUpRight, CalendarDays, Mail, Radio } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { StaggerGroup, StaggerItem } from "@/components/ui/motion";
 import { requirePageRole } from "@/lib/auth/authorization";
 import { listAdminMonitorableExaminations } from "@/lib/monitoring/service";
 
@@ -20,49 +25,70 @@ export default async function AdminExaminationsPage() {
   return (
     <AppShell user={user}>
       <div className="space-y-8">
-        <header className="max-w-3xl border-b border-border pb-7">
-          <p className="text-sm font-medium text-muted-foreground">
+        <header className="border-b border-border pb-8">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
             Administrator workspace
           </p>
-          <h1 className="mt-3 font-heading text-4xl tracking-tight sm:text-5xl">
+          <h1 className="mt-2 font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
             Examination monitoring
           </h1>
-          <p className="mt-4 text-base leading-7 text-muted-foreground">
-            Open operational records for published examinations across the platform.
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
+            Open live operational records and candidate progress for published
+            examinations across the platform.
           </p>
         </header>
 
         {examinations.length > 0 ? (
-          <ul className="divide-y divide-border border-y border-border">
+          <StaggerGroup className="space-y-3">
             {examinations.map((examination) => (
-              <li className="py-5" key={examination.id}>
+              <StaggerItem key={examination.id}>
                 <Link
-                  className="group grid gap-3 transition-colors sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                  className="block rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                   href={`/examiner/examinations/${examination.id}/monitor`}
                 >
-                  <div className="min-w-0">
-                    <h2 className="truncate font-heading text-xl group-hover:underline">
-                      {examination.title}
-                    </h2>
-                    <p className="mt-2 text-sm text-muted-foreground">
-                      Examiner {examination.examinerEmail}
-                    </p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {formatSchedule(examination.startsAt)} UTC –{" "}
-                      {formatSchedule(examination.endsAt)} UTC
-                    </p>
-                  </div>
-                  <span className="min-h-11 content-center text-sm font-semibold">
-                    Open monitoring
-                  </span>
+                  <Card
+                    className="group grid gap-4 p-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:px-6"
+                    interactive
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h2 className="truncate font-heading text-lg font-semibold text-foreground group-hover:text-primary sm:text-xl">
+                          {examination.title}
+                        </h2>
+                        <Badge dot pulse variant="primary">
+                          Published
+                        </Badge>
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Mail aria-hidden="true" className="size-3.5" />
+                          Examiner {examination.examinerEmail}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarDays aria-hidden="true" className="size-3.5" />
+                          {formatSchedule(examination.startsAt)} UTC –{" "}
+                          {formatSchedule(examination.endsAt)} UTC
+                        </span>
+                      </div>
+                    </div>
+                    <span className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border bg-surface-muted/60 px-3.5 text-sm font-medium text-foreground transition-colors group-hover:border-primary/40 group-hover:bg-primary-subtle group-hover:text-primary">
+                      Open monitoring
+                      <ArrowUpRight
+                        aria-hidden="true"
+                        className="size-4 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                      />
+                    </span>
+                  </Card>
                 </Link>
-              </li>
+              </StaggerItem>
             ))}
-          </ul>
+          </StaggerGroup>
         ) : (
-          <p className="border-y border-border py-8 text-sm text-muted-foreground">
-            No published examinations are available to monitor.
-          </p>
+          <EmptyState
+            description="No published examinations are currently available to monitor."
+            icon={Radio}
+            title="No published examinations"
+          />
         )}
       </div>
     </AppShell>

@@ -1,9 +1,15 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
+import Script from "next/script";
 import "../globals.css";
 import { cn } from "@/lib/utils";
+import { THEME_INIT_SCRIPT } from "@/lib/theme/theme-script";
+import { ThemeProvider } from "@/components/theme-provider";
+import { MotionProvider } from "@/components/ui/motion";
 import { FeedbackProvider } from "@/components/feedback-provider";
+import { RouteProgressBar } from "@/components/ui/route-progress-bar";
+import { NetworkStatusBanner } from "@/components/network-status-banner";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -29,7 +35,6 @@ export const metadata: Metadata = {
 export default function AppRootLayout({ children }: { children: ReactNode }) {
   return (
     <html
-      lang="en"
       className={cn(
         "h-full",
         "antialiased",
@@ -37,9 +42,23 @@ export default function AppRootLayout({ children }: { children: ReactNode }) {
         geistMono.variable,
         "font-sans",
       )}
+      data-scroll-behavior="smooth"
+      lang="en"
+      suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col">
-        <FeedbackProvider>{children}</FeedbackProvider>
+      <body className="min-h-full flex flex-col bg-background text-foreground">
+        <Script id="evalify-theme-init" strategy="beforeInteractive">
+          {THEME_INIT_SCRIPT}
+        </Script>
+        <ThemeProvider>
+          <MotionProvider>
+            <FeedbackProvider>
+              <RouteProgressBar />
+              <NetworkStatusBanner />
+              {children}
+            </FeedbackProvider>
+          </MotionProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

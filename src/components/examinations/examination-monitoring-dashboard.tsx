@@ -8,16 +8,29 @@ import {
   type FormEvent,
 } from "react";
 import {
-  AlertCircle,
   Bell,
   Check,
   Clock3,
-  LoaderCircle,
   Radio,
   RefreshCw,
   Send,
   Users,
 } from "lucide-react";
+import { useToast } from "@/components/feedback-provider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorMessage } from "@/components/ui/error-message";
+import { Textarea } from "@/components/ui/form-controls";
+import { AnimatedPanel, AnimatedProgressBar } from "@/components/ui/motion";
+import { apiFetch, resolveApiErrorMessage } from "@/lib/http/client";
 
 type CandidateStatus =
   | "NOT_STARTED"
@@ -88,6 +101,16 @@ const candidateStatusLabels: Record<CandidateStatus, string> = {
   EXPIRED: "Expired",
 };
 
+const candidateStatusVariants: Record<
+  CandidateStatus,
+  "neutral" | "primary" | "success" | "warning"
+> = {
+  NOT_STARTED: "neutral",
+  IN_PROGRESS: "primary",
+  SUBMITTED: "success",
+  EXPIRED: "warning",
+};
+
 const eventLabels: Record<MonitorEvent["type"], string> = {
   CONNECTION_INTERRUPTION: "Connection interruption",
   CONNECTION_RESTORED: "Connection restored",
@@ -114,13 +137,6 @@ function formatRemaining(seconds: number | null) {
     .join(":");
 }
 
-async function getError(response: Response, fallback: string) {
-  const payload = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | null;
-  return payload?.error ?? fallback;
-}
-
 export function ExaminationMonitoringDashboard({
   examinationId,
   initialData,
@@ -137,6 +153,8 @@ export function ExaminationMonitoringDashboard({
   const [announcementNotice, setAnnouncementNotice] = useState("");
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const toast = useToast();
+
   const selectedCandidate = data.candidates.find(
     (candidate) => candidate.candidateId === selectedCandidateId,
   );
@@ -148,34 +166,43 @@ export function ExaminationMonitoringDashboard({
     [data.events, selectedCandidate?.email],
   );
 
-  const refresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const response = await fetch(
-        `/api/v1/examiner/examinations/${examinationId}/monitor`,
-        { cache: "no-store" },
-      );
-      if (!response.ok) {
-        setError(await getError(response, "Monitoring data could not be refreshed."));
-        return;
+  const refresh = useCallback(
+    async (manual = false) => {
+      setRefreshing(true);
+      try {
+        const next = await apiFetch<MonitoringDashboard>(
+          `/api/v1/examiner/examinations/${examinationId}/monitor`,
+          { cache: "no-store" },
+        );
+        setData(next);
+        setSelectedCandidateId((current) =>
+          next.candidates.some((candidate) => candidate.candidateId === current)
+            ? current
+            : (next.candidates[0]?.candidateId ?? ""),
+        );
+        setError("");
+        if (manual) {
+          toast("Monitoring snapshot refreshed", "info", { duration: 2400 });
+        }
+      } catch (err) {
+        const message = resolveApiErrorMessage(
+          err,
+          {},
+          "Monitoring data could not be reached. The last update remains visible.",
+        );
+        setError(message);
+        if (manual) {
+          toast("Refresh failed", "error", { description: message });
+        }
+      } finally {
+        setRefreshing(false);
       }
-      const next = (await response.json()) as MonitoringDashboard;
-      setData(next);
-      setSelectedCandidateId((current) =>
-        next.candidates.some((candidate) => candidate.candidateId === current)
-          ? current
-          : (next.candidates[0]?.candidateId ?? ""),
-      );
-      setError("");
-    } catch {
-      setError("Monitoring data could not be reached. The last update remains visible.");
-    } finally {
-      setRefreshing(false);
-    }
-  }, [examinationId]);
+    },
+    [examinationId, toast],
+  );
 
   useEffect(() => {
-    const timer = window.setInterval(() => void refresh(), 10_000);
+    const timer = window.setInterval(() => void refresh(false), 10_000);
     return () => window.clearInterval(timer);
   }, [refresh]);
 
@@ -185,404 +212,499 @@ export function ExaminationMonitoringDashboard({
     setError("");
     setSending(true);
     try {
-      const response = await fetch(
+      await apiFetch(
         `/api/v1/examiner/examinations/${examinationId}/announcements`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ body: announcement }),
+          body: { body: announcement },
         },
       );
-      if (!response.ok) {
-        setError(await getError(response, "The announcement was not sent."));
-        return;
-      }
       setAnnouncement("");
       setAnnouncementNotice("Announcement sent to enrolled candidates.");
-      await refresh();
-    } catch {
-      setError("The announcement could not be sent. Your text is still available in the form.");
+      toast("Announcement sent", "success", {
+        description: "Enrolled candidates will see it in their workspace.",
+      });
+      await refresh(false);
+    } catch (err) {
+      const message = resolveApiErrorMessage(
+        err,
+        {},
+        "The announcement could not be sent. Your text is still available in the form.",
+      );
+      setError(message);
+      toast("Announcement not sent", "error", { description: message });
     } finally {
       setSending(false);
     }
   }
 
   const countCards = [
-    { label: "Enrolled", value: data.counts.enrolled, icon: Users },
-    { label: "Started", value: data.counts.started, icon: Radio },
-    { label: "Submitted", value: data.counts.submitted, icon: Check },
-    { label: "Expired", value: data.counts.expired, icon: Clock3 },
-    { label: "Not started", value: data.counts.notStarted, icon: Clock3 },
+    { label: "Enrolled", value: data.counts.enrolled, icon: Users, tone: "text-foreground" },
+    { label: "Started", value: data.counts.started, icon: Radio, tone: "text-primary" },
+    { label: "Submitted", value: data.counts.submitted, icon: Check, tone: "text-success" },
+    { label: "Expired", value: data.counts.expired, icon: Clock3, tone: "text-warning" },
+    { label: "Not started", value: data.counts.notStarted, icon: Clock3, tone: "text-muted-foreground" },
   ];
 
   return (
     <div className="space-y-8">
       <header className="flex flex-col justify-between gap-5 border-b border-border pb-7 sm:flex-row sm:items-end">
         <div className="min-w-0">
-          <p className="text-sm font-medium text-muted-foreground">
-            Examination monitoring
-          </p>
-          <h1 className="mt-2 break-words font-heading text-3xl tracking-tight sm:text-4xl">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+              Examination monitoring
+            </p>
+            <Badge dot pulse variant="primary">
+              Auto-polling 10s
+            </Badge>
+          </div>
+          <h1 className="mt-2 break-words font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
             {data.examination.title}
           </h1>
-          <p className="mt-3 text-sm text-muted-foreground">
+          <p className="mt-2.5 text-sm text-muted-foreground">
             Candidate progress and recorded events · All times UTC
           </p>
         </div>
-        <button
-          className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 border border-border px-4 text-sm font-medium transition hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+        <Button
           disabled={refreshing}
-          onClick={() => void refresh()}
+          onClick={() => void refresh(true)}
           type="button"
+          variant="outline"
         >
           <RefreshCw
             aria-hidden="true"
             className={`size-4 ${refreshing ? "animate-spin" : ""}`}
           />
-          Refresh
-        </button>
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </Button>
       </header>
 
       {error ? (
-        <p
-          className="flex items-start gap-2 border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
-          role="alert"
+        <ErrorMessage
+          onDismiss={() => setError("")}
+          onRetry={() => void refresh(true)}
+          variant="banner"
         >
-          <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           {error}
-        </p>
+        </ErrorMessage>
       ) : null}
 
-      <section aria-label="Candidate totals" className="grid grid-cols-2 border-y border-border sm:grid-cols-3 lg:grid-cols-5">
-        {countCards.map(({ label, value, icon: Icon }) => (
-          <div
-            className="border-b border-border px-4 py-5 first:pl-0 sm:py-6 lg:border-b-0 lg:py-7"
-            key={label}
-          >
-            <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+      <section
+        aria-label="Candidate totals"
+        className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+      >
+        {countCards.map(({ label, value, icon: Icon, tone }) => (
+          <Card className="p-4 sm:p-5" key={label}>
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
               <span>{label}</span>
-              <Icon aria-hidden="true" className="size-4" />
+              <Icon aria-hidden="true" className={`size-4 ${tone}`} />
             </div>
-            <p className="mt-3 font-heading text-3xl tabular-nums">{value}</p>
-          </div>
+            <p className="mt-2.5 font-heading text-3xl font-semibold tabular-nums text-foreground">
+              {value}
+            </p>
+          </Card>
         ))}
       </section>
 
-      <section aria-labelledby="candidate-progress-heading">
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+      <section aria-labelledby="candidate-progress-heading" className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="font-heading text-2xl" id="candidate-progress-heading">
+            <h2
+              className="font-heading text-2xl font-semibold tracking-tight"
+              id="candidate-progress-heading"
+            >
               Candidate progress
             </h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              In-progress status comes from attempt records; it does not indicate a live connection.
+            <p className="mt-1 text-sm text-muted-foreground">
+              In-progress status comes from attempt records; it does not
+              indicate a live connection.
             </p>
           </div>
-          <p aria-live="polite" className="text-sm text-muted-foreground">
+          <p
+            aria-live="polite"
+            className="text-xs font-medium text-muted-foreground sm:text-sm"
+          >
             {refreshing ? "Updating…" : `Updated ${formatDate(data.serverTime)} UTC`}
           </p>
         </div>
 
         {data.candidates.length > 0 ? (
           <>
-            <ul className="divide-y divide-border border-y border-border sm:hidden">
-              {data.candidates.map((candidate) => (
-                <li className="py-4" key={candidate.candidateId}>
-                  <button
-                    aria-current={
-                      candidate.candidateId === selectedCandidateId
-                        ? "true"
-                        : undefined
-                    }
-                    className="w-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                    onClick={() =>
-                      setSelectedCandidateId(candidate.candidateId)
-                    }
-                    type="button"
-                  >
-                    <span className="flex min-h-11 items-center justify-between gap-3">
-                      <span className="max-w-[65%] truncate font-medium">
-                        {candidate.email}
-                      </span>
-                      <span className="shrink-0 border border-border px-2.5 py-1 text-[13px]">
-                        {candidateStatusLabels[candidate.status]}
-                      </span>
-                    </span>
-                    <span className="mt-2 grid grid-cols-2 gap-2 text-sm text-muted-foreground">
-                      <span>
-                        {candidate.answeredCount} answered ·{" "}
-                        {candidate.unansweredCount} unanswered
-                      </span>
-                      <span className="text-right">
-                        {candidate.status === "IN_PROGRESS"
-                          ? formatRemaining(candidate.remainingSeconds)
-                          : formatDate(candidate.startedAt)}
-                      </span>
-                    </span>
-                    <span className="mt-2 block text-[13px] text-muted-foreground">
-                      {candidate.reviewCount} marked for review
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="hidden overflow-x-auto border-y border-border sm:block">
-              <table className="w-full min-w-[790px] border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th className="py-3 pr-4 font-medium">Candidate</th>
-                  <th className="py-3 pr-4 font-medium">Attempt</th>
-                  <th className="py-3 pr-4 font-medium">Questions</th>
-                  <th className="py-3 pr-4 font-medium">Review</th>
-                  <th className="py-3 pr-4 font-medium">Remaining</th>
-                  <th className="py-3 font-medium">Started</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {data.candidates.map((candidate) => (
-                  <tr
-                    className={`transition-colors ${candidate.candidateId === selectedCandidateId ? "bg-muted/50" : "hover:bg-muted/30"}`}
+            <div className="space-y-3 sm:hidden">
+              {data.candidates.map((candidate) => {
+                const selected = candidate.candidateId === selectedCandidateId;
+                return (
+                  <Card
+                    className={`p-4 transition-colors ${
+                      selected ? "ring-2 ring-primary/40" : ""
+                    }`}
                     key={candidate.candidateId}
                   >
-                    <td className="py-4 pr-4">
-                      <button
-                        aria-current={
-                          candidate.candidateId === selectedCandidateId
-                            ? "true"
-                            : undefined
-                        }
-                        className="min-h-11 max-w-full text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                        onClick={() =>
-                          setSelectedCandidateId(candidate.candidateId)
-                        }
-                        type="button"
-                      >
-                        <span className="block max-w-[260px] truncate">
+                    <button
+                      aria-current={selected ? "true" : undefined}
+                      className="w-full text-left focus-visible:outline-none"
+                      onClick={() =>
+                        setSelectedCandidateId(candidate.candidateId)
+                      }
+                      type="button"
+                    >
+                      <span className="flex items-center justify-between gap-3">
+                        <span className="truncate font-medium text-foreground">
                           {candidate.email}
                         </span>
-                      </button>
-                    </td>
-                    <td className="py-4 pr-4">
-                      <span className="inline-flex min-h-8 items-center border border-border px-2.5">
-                        {candidateStatusLabels[candidate.status]}
+                        <Badge
+                          dot={candidate.status === "IN_PROGRESS"}
+                          pulse={candidate.status === "IN_PROGRESS"}
+                          variant={candidateStatusVariants[candidate.status]}
+                        >
+                          {candidateStatusLabels[candidate.status]}
+                        </Badge>
                       </span>
-                    </td>
-                    <td className="py-4 pr-4 tabular-nums">
-                      {candidate.answeredCount} answered
-                      <span className="block text-[13px] text-muted-foreground">
-                        {candidate.unansweredCount} unanswered
+                      <div className="mt-3">
+                        <AnimatedProgressBar
+                          label={`Answered progress for ${candidate.email}`}
+                          max={Math.max(1, candidate.questionCount)}
+                          value={candidate.answeredCount}
+                        />
+                      </div>
+                      <span className="mt-2.5 flex items-center justify-between text-xs text-muted-foreground">
+                        <span>
+                          {candidate.answeredCount} answered ·{" "}
+                          {candidate.unansweredCount} unanswered
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {candidate.status === "IN_PROGRESS"
+                            ? formatRemaining(candidate.remainingSeconds)
+                            : formatDate(candidate.startedAt)}
+                        </span>
                       </span>
-                    </td>
-                    <td className="py-4 pr-4 tabular-nums">
-                      {candidate.reviewCount}
-                    </td>
-                    <td className="py-4 pr-4 font-mono tabular-nums">
-                      {candidate.status === "IN_PROGRESS"
-                        ? formatRemaining(candidate.remainingSeconds)
-                        : "—"}
-                    </td>
-                    <td className="py-4 text-muted-foreground">
-                      {formatDate(candidate.startedAt)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              </table>
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {candidate.reviewCount} marked for review
+                      </span>
+                    </button>
+                  </Card>
+                );
+              })}
             </div>
+
+            <Card className="hidden overflow-hidden sm:block">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[790px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border bg-surface-muted/45 text-xs uppercase tracking-wider text-muted-foreground">
+                      <th className="px-5 py-3.5 font-semibold">Candidate</th>
+                      <th className="px-4 py-3.5 font-semibold">Attempt</th>
+                      <th className="px-4 py-3.5 font-semibold">Questions</th>
+                      <th className="px-4 py-3.5 font-semibold">Review</th>
+                      <th className="px-4 py-3.5 font-semibold">Remaining</th>
+                      <th className="px-5 py-3.5 font-semibold">Started</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {data.candidates.map((candidate) => {
+                      const selected =
+                        candidate.candidateId === selectedCandidateId;
+                      return (
+                        <tr
+                          className={`transition-colors ${
+                            selected
+                              ? "bg-primary-subtle/70"
+                              : "hover:bg-surface-muted/40"
+                          }`}
+                          key={candidate.candidateId}
+                        >
+                          <td className="px-5 py-3.5">
+                            <button
+                              aria-current={selected ? "true" : undefined}
+                              className="min-h-10 max-w-full text-left font-medium text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                              onClick={() =>
+                                setSelectedCandidateId(candidate.candidateId)
+                              }
+                              type="button"
+                            >
+                              <span className="block max-w-[260px] truncate">
+                                {candidate.email}
+                              </span>
+                            </button>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <Badge
+                              dot={candidate.status === "IN_PROGRESS"}
+                              pulse={candidate.status === "IN_PROGRESS"}
+                              variant={candidateStatusVariants[candidate.status]}
+                            >
+                              {candidateStatusLabels[candidate.status]}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3.5 tabular-nums">
+                            <div className="min-w-36 space-y-1.5">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-medium text-foreground">
+                                  {candidate.answeredCount} answered
+                                </span>
+                                <span className="text-muted-foreground">
+                                  {candidate.unansweredCount} left
+                                </span>
+                              </div>
+                              <AnimatedProgressBar
+                                className="h-1.5"
+                                label={`Answered progress for ${candidate.email}`}
+                                max={Math.max(1, candidate.questionCount)}
+                                value={candidate.answeredCount}
+                              />
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5 tabular-nums text-muted-foreground">
+                            {candidate.reviewCount}
+                          </td>
+                          <td className="px-4 py-3.5 font-mono tabular-nums text-foreground">
+                            {candidate.status === "IN_PROGRESS"
+                              ? formatRemaining(candidate.remainingSeconds)
+                              : "—"}
+                          </td>
+                          <td className="px-5 py-3.5 text-muted-foreground">
+                            {formatDate(candidate.startedAt)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
           </>
         ) : (
-          <p className="border-y border-border py-8 text-sm text-muted-foreground">
-            No candidates are enrolled in this examination.
-          </p>
+          <EmptyState
+            description="Enroll candidates in this examination to track their live attempt progress and events."
+            icon={Users}
+            title="No candidates are enrolled in this examination."
+          />
         )}
       </section>
 
-      <section className="grid gap-8 xl:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]">
-        <div className="min-w-0 space-y-8">
-          <section aria-labelledby="attempt-details-heading">
-            <h2 className="font-heading text-2xl" id="attempt-details-heading">
-              Attempt details
-            </h2>
-            {selectedCandidate ? (
-              selectedCandidate.status === "NOT_STARTED" ? (
-                <p className="mt-4 border-y border-border py-5 text-sm text-muted-foreground">
-                  {selectedCandidate.email} has not started an attempt.
-                </p>
-              ) : (
-                <div className="mt-4 border-y border-border py-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="font-medium">{selectedCandidate.email}</p>
-                      <p className="mt-1 text-sm text-muted-foreground">
-                        {candidateStatusLabels[selectedCandidate.status]}
-                      </p>
-                    </div>
-                    <span className="font-mono text-lg tabular-nums">
-                      {formatRemaining(selectedCandidate.remainingSeconds)}
-                    </span>
-                  </div>
-                  <dl className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
-                    <div>
-                      <dt className="text-[13px] text-muted-foreground">Started</dt>
-                      <dd className="mt-1 text-sm">{formatDate(selectedCandidate.startedAt)}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-[13px] text-muted-foreground">Expires</dt>
-                      <dd className="mt-1 text-sm">{formatDate(selectedCandidate.expiresAt)}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-[13px] text-muted-foreground">Answered</dt>
-                      <dd className="mt-1 text-sm tabular-nums">
-                        {selectedCandidate.answeredCount} / {selectedCandidate.questionCount}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[13px] text-muted-foreground">Marked for review</dt>
-                      <dd className="mt-1 text-sm tabular-nums">
-                        {selectedCandidate.reviewCount}
-                      </dd>
-                    </div>
-                  </dl>
-                  {selectedCandidate.submittedAt ? (
-                    <p className="mt-4 text-sm text-muted-foreground">
-                      Submitted {formatDate(selectedCandidate.submittedAt)} UTC
+      <section className="grid gap-6 xl:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]">
+        <div className="min-w-0 space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle id="attempt-details-heading">Attempt details</CardTitle>
+              <CardDescription>
+                Inspect timing, completion, and status for the selected
+                candidate.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AnimatedPanel panelKey={selectedCandidate?.candidateId ?? "none"}>
+                {selectedCandidate ? (
+                  selectedCandidate.status === "NOT_STARTED" ? (
+                    <p className="rounded-xl border border-border bg-surface-muted/40 px-4 py-5 text-sm text-muted-foreground">
+                      {selectedCandidate.email} has not started an attempt.
                     </p>
-                  ) : null}
-                </div>
-              )
-            ) : (
-              <p className="mt-4 text-sm text-muted-foreground">
-                Select an enrolled candidate to inspect their attempt.
-              </p>
-            )}
-          </section>
+                  ) : (
+                    <div className="space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-muted/40 px-4 py-3.5">
+                        <div>
+                          <p className="font-medium text-foreground">
+                            {selectedCandidate.email}
+                          </p>
+                          <div className="mt-1.5">
+                            <Badge
+                              variant={
+                                candidateStatusVariants[selectedCandidate.status]
+                              }
+                            >
+                              {candidateStatusLabels[selectedCandidate.status]}
+                            </Badge>
+                          </div>
+                        </div>
+                        <span className="font-mono text-xl font-semibold tabular-nums text-foreground">
+                          {formatRemaining(selectedCandidate.remainingSeconds)}
+                        </span>
+                      </div>
+                      <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                        <div className="rounded-xl border border-border/70 p-3">
+                          <dt className="text-xs text-muted-foreground">
+                            Started
+                          </dt>
+                          <dd className="mt-1 text-sm font-medium">
+                            {formatDate(selectedCandidate.startedAt)}
+                          </dd>
+                        </div>
+                        <div className="rounded-xl border border-border/70 p-3">
+                          <dt className="text-xs text-muted-foreground">
+                            Expires
+                          </dt>
+                          <dd className="mt-1 text-sm font-medium">
+                            {formatDate(selectedCandidate.expiresAt)}
+                          </dd>
+                        </div>
+                        <div className="rounded-xl border border-border/70 p-3">
+                          <dt className="text-xs text-muted-foreground">
+                            Answered
+                          </dt>
+                          <dd className="mt-1 text-sm font-semibold tabular-nums">
+                            {selectedCandidate.answeredCount} /{" "}
+                            {selectedCandidate.questionCount}
+                          </dd>
+                        </div>
+                        <div className="rounded-xl border border-border/70 p-3">
+                          <dt className="text-xs text-muted-foreground">
+                            Marked for review
+                          </dt>
+                          <dd className="mt-1 text-sm font-semibold tabular-nums">
+                            {selectedCandidate.reviewCount}
+                          </dd>
+                        </div>
+                      </dl>
+                      {selectedCandidate.submittedAt ? (
+                        <p className="text-xs font-medium text-success sm:text-sm">
+                          Submitted {formatDate(selectedCandidate.submittedAt)}{" "}
+                          UTC
+                        </p>
+                      ) : null}
+                    </div>
+                  )
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Select an enrolled candidate to inspect their attempt.
+                  </p>
+                )}
+              </AnimatedPanel>
+            </CardContent>
+          </Card>
 
-          <section aria-labelledby="incident-review-heading">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <h2 className="font-heading text-2xl" id="incident-review-heading">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle id="incident-review-heading">
                   Recorded events
-                </h2>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Browser signals are context for review, not evidence of misconduct.
-                </p>
+                </CardTitle>
+                {selectedCandidate ? (
+                  <Badge variant="outline">
+                    {selectedEvents.length} for this candidate
+                  </Badge>
+                ) : null}
               </div>
-              {selectedCandidate ? (
-                <span className="text-sm text-muted-foreground">
-                  {selectedEvents.length} for this candidate
-                </span>
-              ) : null}
-            </div>
-            {selectedEvents.length > 0 ? (
-              <ol className="mt-4 divide-y divide-border border-y border-border">
-                {selectedEvents.map((event) => (
-                  <li className="py-4" key={event.id}>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-sm font-medium">
-                        {eventLabels[event.type]}
+              <CardDescription>
+                Browser signals are context for review, not evidence of
+                misconduct.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {selectedEvents.length > 0 ? (
+                <ol className="divide-y divide-border rounded-xl border border-border">
+                  {selectedEvents.map((event) => (
+                    <li className="px-4 py-3.5" key={event.id}>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-sm font-medium text-foreground">
+                          {eventLabels[event.type]}
+                        </p>
+                        <time className="text-xs text-muted-foreground">
+                          {formatDate(event.recordedAt)} UTC
+                        </time>
+                      </div>
+                      <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
+                        {event.context}
                       </p>
-                      <time className="text-[13px] text-muted-foreground">
-                        {formatDate(event.recordedAt)} UTC
-                      </time>
-                    </div>
-                    <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                      {event.context}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="mt-4 border-y border-border py-5 text-sm text-muted-foreground">
-                {selectedCandidate
-                  ? "No events have been recorded for this candidate."
-                  : "Select a candidate to review their recorded events."}
-              </p>
-            )}
-          </section>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="rounded-xl border border-dashed border-border px-4 py-5 text-sm text-muted-foreground">
+                  {selectedCandidate
+                    ? "No events have been recorded for this candidate."
+                    : "Select a candidate to review their recorded events."}
+                </p>
+              )}
+            </CardContent>
+          </Card>
         </div>
 
-        <div className="min-w-0 space-y-8">
-          <section aria-labelledby="send-announcement-heading">
-            <h2 className="font-heading text-2xl" id="send-announcement-heading">
-              Send an announcement
-            </h2>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              Announcements appear inside enrolled candidates’ examination workspaces.
-            </p>
-            <form className="mt-4" onSubmit={(event) => void sendAnnouncement(event)}>
-              <label className="block text-sm font-medium" htmlFor="announcement-body">
-                Announcement
-              </label>
-              <textarea
-                className="mt-2 min-h-32 w-full border border-border bg-background p-3 text-base leading-6 outline-none focus-visible:border-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                id="announcement-body"
-                maxLength={2000}
-                onChange={(event) => setAnnouncement(event.target.value)}
-                required
-                value={announcement}
-              />
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-[13px] text-muted-foreground">
-                  {announcement.length} / 2,000 characters
-                </p>
-                <button
-                  className="inline-flex min-h-11 items-center gap-2 bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
-                  disabled={sending || announcement.trim().length === 0}
-                  type="submit"
+        <div className="min-w-0 space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle id="send-announcement-heading">
+                Send an announcement
+              </CardTitle>
+              <CardDescription>
+                Announcements appear inside enrolled candidates&apos;
+                examination workspaces.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={(event) => void sendAnnouncement(event)}>
+                <label
+                  className="block text-sm font-medium text-foreground"
+                  htmlFor="announcement-body"
                 >
-                  {sending ? (
-                    <LoaderCircle
-                      aria-hidden="true"
-                      className="size-4 animate-spin"
-                    />
-                  ) : (
+                  Announcement
+                </label>
+                <Textarea
+                  className="mt-2 min-h-32"
+                  id="announcement-body"
+                  maxLength={2000}
+                  onChange={(event) => setAnnouncement(event.target.value)}
+                  placeholder="Share clarifications, timing updates, or instructions…"
+                  required
+                  value={announcement}
+                />
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {announcement.length} / 2,000 characters
+                  </p>
+                  <Button
+                    disabled={sending || announcement.trim().length === 0}
+                    loading={sending}
+                    loadingText="Sending…"
+                    type="submit"
+                  >
                     <Send aria-hidden="true" className="size-4" />
-                  )}
-                  Send announcement
-                </button>
-              </div>
-              {announcementNotice ? (
-                <p
-                  aria-live="polite"
-                  className="mt-3 flex items-center gap-2 text-sm text-emerald-800"
-                  role="status"
-                >
-                  <Check aria-hidden="true" className="size-4" />
-                  {announcementNotice}
-                </p>
-              ) : null}
-            </form>
-          </section>
+                    Send announcement
+                  </Button>
+                </div>
+                {announcementNotice ? (
+                  <p
+                    aria-live="polite"
+                    className="mt-3 flex items-center gap-2 text-sm text-success"
+                    role="status"
+                  >
+                    <Check aria-hidden="true" className="size-4" />
+                    {announcementNotice}
+                  </p>
+                ) : null}
+              </form>
+            </CardContent>
+          </Card>
 
-          <section aria-labelledby="announcement-history-heading">
-            <div className="flex items-center gap-2">
-              <Bell aria-hidden="true" className="size-4 text-muted-foreground" />
-              <h2
-                className="font-heading text-2xl"
-                id="announcement-history-heading"
-              >
-                Announcement history
-              </h2>
-            </div>
-            {data.announcements.length > 0 ? (
-              <ol className="mt-4 divide-y divide-border border-y border-border">
-                {data.announcements.map((item) => (
-                  <li className="py-4" key={item.id}>
-                    <time className="text-[13px] text-muted-foreground">
-                      {formatDate(item.publishedAt)} UTC
-                    </time>
-                    <p className="mt-2 whitespace-pre-wrap text-sm leading-6">
-                      {item.body}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="mt-4 border-y border-border py-5 text-sm text-muted-foreground">
-                No announcements have been sent.
-              </p>
-            )}
-          </section>
+          <Card>
+            <CardHeader>
+              <div className="flex items-center gap-2">
+                <Bell aria-hidden="true" className="size-4 text-primary" />
+                <CardTitle id="announcement-history-heading">
+                  Announcement history
+                </CardTitle>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {data.announcements.length > 0 ? (
+                <ol className="divide-y divide-border rounded-xl border border-border">
+                  {data.announcements.map((item) => (
+                    <li className="px-4 py-3.5" key={item.id}>
+                      <time className="text-xs font-medium text-muted-foreground">
+                        {formatDate(item.publishedAt)} UTC
+                      </time>
+                      <p className="mt-1.5 whitespace-pre-wrap text-sm leading-6 text-foreground">
+                        {item.body}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="rounded-xl border border-dashed border-border px-4 py-5 text-sm text-muted-foreground">
+                  No announcements have been sent.
+                </p>
+              )}
+            </CardContent>
+          </Card>
         </div>
       </section>
     </div>

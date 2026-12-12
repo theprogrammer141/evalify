@@ -4,103 +4,137 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useRef,
-  useState,
   type ReactNode,
 } from "react";
-import { CircleAlert, CircleCheck, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CircleAlert,
+  CircleCheck,
+  Info,
+  LoaderCircle,
+} from "lucide-react";
+import { Toaster, toast as sonnerToast } from "sonner";
+import { useTheme } from "@/components/theme-provider";
 
-type ToastKind = "success" | "error";
-type ToastItem = { id: number; message: string; kind: ToastKind };
-type ToastContextValue = {
-  toast: (message: string, kind?: ToastKind) => void;
+export type ToastKind = "success" | "error" | "info" | "warning";
+
+export type ToastOptions = {
+  description?: string;
+  duration?: number;
+  id?: string | number;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 };
 
-const ToastContext = createContext<ToastContextValue | null>(null);
+export type ToastFn = (
+  message: string,
+  kind?: ToastKind,
+  options?: ToastOptions,
+) => string | number;
+
+type FeedbackContextValue = {
+  toast: ToastFn;
+  dismiss: (id?: string | number) => void;
+  promise: typeof sonnerToast.promise;
+};
+
+const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const nextId = useRef(0);
+  const { resolvedTheme } = useTheme();
 
-  const toast = useCallback((message: string, kind: ToastKind = "success") => {
-    const id = ++nextId.current;
-    setToasts((current) => [...current, { id, message, kind }]);
+  const toast: ToastFn = useCallback(
+    (message, kind = "success", options) => {
+      const sonnerOptions = {
+        description: options?.description,
+        duration: options?.duration ?? (kind === "error" ? 6500 : 4500),
+        id: options?.id,
+        action: options?.action
+          ? {
+              label: options.action.label,
+              onClick: options.action.onClick,
+            }
+          : undefined,
+      };
+
+      switch (kind) {
+        case "error":
+          return sonnerToast.error(message, sonnerOptions);
+        case "warning":
+          return sonnerToast.warning(message, sonnerOptions);
+        case "info":
+          return sonnerToast.info(message, sonnerOptions);
+        case "success":
+        default:
+          return sonnerToast.success(message, sonnerOptions);
+      }
+    },
+    [],
+  );
+
+  const dismiss = useCallback((id?: string | number) => {
+    sonnerToast.dismiss(id);
   }, []);
 
-  const dismiss = useCallback((id: number) => {
-    setToasts((current) => current.filter((item) => item.id !== id));
-  }, []);
-
-  const value = useMemo(() => ({ toast }), [toast]);
+  const value = useMemo(
+    () => ({
+      toast,
+      dismiss,
+      promise: sonnerToast.promise,
+    }),
+    [toast, dismiss],
+  );
 
   return (
-    <ToastContext.Provider value={value}>
+    <FeedbackContext.Provider value={value}>
       {children}
-      <div
-        aria-label="Notifications"
-        className="pointer-events-none fixed inset-x-4 top-4 z-[100] flex flex-col items-end gap-3 sm:inset-x-auto sm:right-6 sm:top-6 sm:w-[min(24rem,calc(100vw-3rem))]"
-      >
-        {toasts.map((item) => (
-          <Toast
-            dismiss={dismiss}
-            id={item.id}
-            key={item.id}
-            toast={item}
-          />
-        ))}
-      </div>
-    </ToastContext.Provider>
-  );
-}
-
-function Toast({
-  toast,
-  id,
-  dismiss,
-}: {
-  toast: ToastItem;
-  id: number;
-  dismiss: (id: number) => void;
-}) {
-  useEffect(() => {
-    const timer = window.setTimeout(() => dismiss(id), 5000);
-    return () => window.clearTimeout(timer);
-  }, [dismiss, id]);
-
-  const Icon = toast.kind === "success" ? CircleCheck : CircleAlert;
-
-  return (
-    <div
-      className="pointer-events-auto flex w-full items-start gap-3 rounded-xl border border-border bg-background p-4 text-foreground shadow-xl"
-      role={toast.kind === "error" ? "alert" : "status"}
-    >
-      <Icon
-        aria-hidden="true"
-        className={
-          toast.kind === "success"
-            ? "mt-0.5 size-5 shrink-0 text-success"
-            : "mt-0.5 size-5 shrink-0 text-destructive"
-        }
+      <Toaster
+        closeButton
+        expand={false}
+        icons={{
+          success: <CircleCheck aria-hidden="true" className="size-4 text-success" />,
+          error: <CircleAlert aria-hidden="true" className="size-4 text-destructive" />,
+          warning: <AlertTriangle aria-hidden="true" className="size-4 text-warning" />,
+          info: <Info aria-hidden="true" className="size-4 text-info" />,
+          loading: <LoaderCircle aria-hidden="true" className="size-4 animate-spin text-primary" />,
+        }}
+        position="top-right"
+        theme={resolvedTheme}
+        toastOptions={{
+          classNames: {
+            toast:
+              "group rounded-xl border border-border bg-card text-card-foreground shadow-lg font-sans",
+            title: "text-sm font-medium text-foreground",
+            description: "text-xs text-muted-foreground leading-5",
+            actionButton:
+              "rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover",
+            cancelButton:
+              "rounded-md bg-surface-muted px-2.5 py-1.5 text-xs font-medium text-foreground",
+            closeButton:
+              "border border-border bg-card text-muted-foreground hover:bg-surface-muted hover:text-foreground",
+          },
+        }}
+        visibleToasts={4}
       />
-      <p className="flex-1 text-sm leading-5">{toast.message}</p>
-      <button
-        aria-label="Dismiss notification"
-        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        onClick={() => dismiss(id)}
-        type="button"
-      >
-        <X aria-hidden="true" className="size-4" />
-      </button>
-    </div>
+    </FeedbackContext.Provider>
   );
 }
 
-export function useToast() {
-  const context = useContext(ToastContext);
+export function useToast(): ToastFn {
+  const context = useContext(FeedbackContext);
   if (!context) {
     throw new Error("useToast must be used within a FeedbackProvider.");
   }
   return context.toast;
+}
+
+export function useFeedback() {
+  const context = useContext(FeedbackContext);
+  if (!context) {
+    throw new Error("useFeedback must be used within a FeedbackProvider.");
+  }
+  return context;
 }

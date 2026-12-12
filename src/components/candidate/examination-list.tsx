@@ -2,9 +2,22 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, CalendarDays, Clock3, FileText } from "lucide-react";
+import {
+  ArrowRight,
+  Award,
+  CalendarDays,
+  Clock3,
+  FileText,
+  Info,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorMessage } from "@/components/ui/error-message";
+import { StaggerGroup, StaggerItem } from "@/components/ui/motion";
+import { useToast } from "@/components/feedback-provider";
+import { apiFetch, resolveApiErrorMessage } from "@/lib/http/client";
 
 type ExaminationItem = {
   id: string;
@@ -26,13 +39,16 @@ export function ExaminationList({
   examinations: ExaminationItem[];
 }) {
   const router = useRouter();
+  const toast = useToast();
   const [startingId, setStartingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
   const dateFormatter = new Intl.DateTimeFormat("en", {
     dateStyle: "medium",
     timeStyle: "short",
     timeZone: "UTC",
   });
+
   const groups = [
     {
       title: "In progress",
@@ -72,6 +88,7 @@ export function ExaminationList({
 
   async function openExamination(examination: ExaminationItem) {
     if (examination.attemptId) {
+      setStartingId(examination.id);
       router.push(`/candidate/attempt/${examination.attemptId}`);
       return;
     }
@@ -79,153 +96,200 @@ export function ExaminationList({
     setStartingId(examination.id);
     setError(null);
     try {
-      const response = await fetch(
+      const result = await apiFetch<{ attempt?: { id: string } }>(
         `/api/v1/candidate/examinations/${examination.id}/attempt`,
         { method: "POST" },
       );
-      const result = (await response.json()) as {
-        attempt?: { id: string };
-        error?: string;
-      };
-      if (!response.ok || !result.attempt) {
-        setError(
-          result.error === "exam_not_available"
-            ? "This examination is no longer available to start."
-            : "The examination could not be opened. Try again.",
-        );
-        return;
+      if (!result.attempt) {
+        throw new Error("The examination could not be opened. Try again.");
       }
+      toast("Examination started", "info", {
+        description: "Loading your timed attempt workspace…",
+        duration: 2800,
+      });
       router.push(`/candidate/attempt/${result.attempt.id}`);
-    } catch {
-      setError("Connection lost. The examination was not confirmed as started.");
-    } finally {
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        {
+          exam_not_available: "This examination is no longer available to start.",
+        },
+        "Connection lost. The examination was not confirmed as started.",
+      );
+      setError(msg);
+      toast("Could not open examination", "error", { description: msg });
       setStartingId(null);
     }
   }
 
   if (examinations.length === 0) {
     return (
-      <div className="mt-10 rounded-2xl border border-border bg-background px-6 py-12 sm:px-10">
-        <div className="flex size-12 items-center justify-center rounded-full bg-surface-muted text-muted-foreground">
-          <FileText aria-hidden="true" className="size-5" />
-        </div>
-        <h2 className="mt-6 font-heading text-2xl font-semibold">
-          No examinations assigned
-        </h2>
-        <p className="mt-2 max-w-xl text-base leading-7 text-muted-foreground">
-          Examinations assigned to your account will appear here with their
-          start times and completion status.
-        </p>
-      </div>
+      <EmptyState
+        description="Examinations assigned to your account will appear here with their start times and completion status."
+        icon={FileText}
+        title="No examinations assigned"
+      />
     );
   }
 
   return (
-    <div className="mt-9">
-      {error && (
-        <ErrorMessage className="mb-5 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3">
+    <div className="space-y-8">
+      {error ? (
+        <ErrorMessage onDismiss={() => setError(null)} variant="banner">
           {error}
         </ErrorMessage>
-      )}
+      ) : null}
+
       <div className="space-y-10">
         {groups.map((group) => (
-          <section aria-labelledby={`examinations-${group.title}`} key={group.title}>
-            <h2
-              className="mb-4 font-heading text-xl font-semibold"
-              id={`examinations-${group.title}`}
-            >
-              {group.title}
-            </h2>
-            <ul className="space-y-4">
-              {group.items.map((examination) => {
-          const canOpen =
-            examination.attemptId !== null ||
-            examination.availability === "AVAILABLE";
-          const stateLabel = examination.attemptStatus
-            ? {
-                IN_PROGRESS: "In progress",
-                SUBMITTED: "Submitted",
-                EXPIRED: "Time expired",
-              }[examination.attemptStatus]
-            : {
-                UNAVAILABLE: "Not available",
-                UPCOMING: "Upcoming",
-                CLOSED: "Closed",
-                AVAILABLE: "Available now",
-              }[examination.availability];
+          <section
+            aria-labelledby={`examinations-${group.title}`}
+            className="space-y-4"
+            key={group.title}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                className="font-heading text-xl font-semibold tracking-tight"
+                id={`examinations-${group.title}`}
+              >
+                {group.title}
+              </h2>
+              <Badge variant="outline">{group.items.length}</Badge>
+            </div>
 
-          return (
-            <li
-              className="rounded-2xl border border-border bg-background p-5 sm:p-7"
-              key={examination.id}
-            >
-              <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <h2 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">
-                      {examination.title}
-                    </h2>
-                    <span className="inline-flex items-center gap-2 rounded-full bg-surface-muted px-3 py-1 text-sm font-medium">
-                      <span
-                        aria-hidden="true"
-                        className={`size-2 rounded-full ${
-                          examination.attemptStatus === "IN_PROGRESS" ||
-                          examination.availability === "AVAILABLE"
-                            ? "bg-success"
-                            : "bg-muted-foreground/50"
-                        }`}
-                      />
-                      {stateLabel}
-                    </span>
-                  </div>
-                  {examination.instructions && (
-                    <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-                      {examination.instructions}
-                    </p>
-                  )}
-                  <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
-                    <span className="inline-flex items-center gap-2">
-                      <CalendarDays aria-hidden="true" className="size-4" />
-                      <time dateTime={examination.opensAt}>
-                        {dateFormatter.format(new Date(examination.opensAt))}
-                      </time>
-                      <span aria-hidden="true">–</span>
-                      <time dateTime={examination.closesAt}>
-                        {dateFormatter.format(new Date(examination.closesAt))} UTC
-                      </time>
-                    </span>
-                    <span className="inline-flex items-center gap-2">
-                      <Clock3 aria-hidden="true" className="size-4" />
-                      {examination.durationMinutes} minutes
-                    </span>
-                    <span>{examination.totalMarks} marks</span>
-                  </div>
-                </div>
-                <Button
-                  className="w-full sm:w-auto"
-                  disabled={!canOpen || startingId === examination.id}
-                  loading={startingId === examination.id}
-                  onClick={() => void openExamination(examination)}
-                  type="button"
-                >
-                  {startingId === examination.id
-                    ? "Opening…"
-                    : examination.attemptStatus
-                      ? "Open attempt"
-                      : "Start examination"}
-                  <ArrowRight aria-hidden="true" data-icon="inline-end" />
-                </Button>
-              </div>
-            </li>
-              );
+            <StaggerGroup as="ul" className="space-y-3">
+              {group.items.map((examination) => {
+                const canOpen =
+                  examination.attemptId !== null ||
+                  examination.availability === "AVAILABLE";
+                const isLive =
+                  examination.attemptStatus === "IN_PROGRESS" ||
+                  examination.availability === "AVAILABLE";
+                const stateLabel = examination.attemptStatus
+                  ? {
+                      IN_PROGRESS: "In progress",
+                      SUBMITTED: "Submitted",
+                      EXPIRED: "Time expired",
+                    }[examination.attemptStatus]
+                  : {
+                      UNAVAILABLE: "Not available",
+                      UPCOMING: "Upcoming",
+                      CLOSED: "Closed",
+                      AVAILABLE: "Available now",
+                    }[examination.availability];
+                const badgeVariant:
+                  | "success"
+                  | "primary"
+                  | "warning"
+                  | "neutral" =
+                  examination.attemptStatus === "IN_PROGRESS"
+                    ? "primary"
+                    : examination.availability === "AVAILABLE" &&
+                        !examination.attemptStatus
+                      ? "success"
+                      : examination.attemptStatus === "EXPIRED"
+                        ? "warning"
+                        : examination.attemptStatus === "SUBMITTED"
+                          ? "success"
+                          : "neutral";
+
+                return (
+                  <StaggerItem as="li" key={examination.id}>
+                    <Card
+                      className="p-5 sm:p-6"
+                      interactive={canOpen}
+                    >
+                      <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <h3 className="font-heading text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+                              {examination.title}
+                            </h3>
+                            <Badge
+                              dot={isLive}
+                              pulse={isLive}
+                              variant={badgeVariant}
+                            >
+                              {stateLabel}
+                            </Badge>
+                          </div>
+
+                          {examination.instructions ? (
+                            <p className="mt-2.5 max-w-2xl text-sm leading-6 text-muted-foreground">
+                              {examination.instructions}
+                            </p>
+                          ) : null}
+
+                          <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground sm:text-sm">
+                            <span className="inline-flex items-center gap-1.5">
+                              <CalendarDays
+                                aria-hidden="true"
+                                className="size-4"
+                              />
+                              <time dateTime={examination.opensAt}>
+                                {dateFormatter.format(
+                                  new Date(examination.opensAt),
+                                )}
+                              </time>
+                              <span aria-hidden="true">–</span>
+                              <time dateTime={examination.closesAt}>
+                                {dateFormatter.format(
+                                  new Date(examination.closesAt),
+                                )}{" "}
+                                UTC
+                              </time>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <Clock3 aria-hidden="true" className="size-4" />
+                              {examination.durationMinutes} minutes
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <Award aria-hidden="true" className="size-4" />
+                              {examination.totalMarks} marks
+                            </span>
+                          </div>
+                        </div>
+
+                        <Button
+                          className="w-full shrink-0 sm:w-auto"
+                          disabled={!canOpen || startingId === examination.id}
+                          loading={startingId === examination.id}
+                          loadingText="Opening…"
+                          onClick={() => void openExamination(examination)}
+                          size="lg"
+                          type="button"
+                          variant={
+                            examination.attemptStatus === "IN_PROGRESS" ||
+                            (examination.availability === "AVAILABLE" &&
+                              !examination.attemptStatus)
+                              ? "default"
+                              : "outline"
+                          }
+                        >
+                          {examination.attemptStatus
+                            ? "Open attempt"
+                            : "Start examination"}
+                          <ArrowRight
+                            aria-hidden="true"
+                            data-icon="inline-end"
+                          />
+                        </Button>
+                      </div>
+                    </Card>
+                  </StaggerItem>
+                );
               })}
-            </ul>
+            </StaggerGroup>
           </section>
         ))}
       </div>
-      <p className="mt-6 text-sm leading-6 text-muted-foreground">
-        Your attempt time is set by the server and continues during connection
-        interruptions.
+
+      <p className="flex items-start gap-2 rounded-xl border border-border bg-card/70 px-4 py-3 text-xs leading-5 text-muted-foreground sm:text-sm">
+        <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+        <span>
+          Your attempt time is set by the server and continues during connection
+          interruptions.
+        </span>
       </p>
     </div>
   );

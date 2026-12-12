@@ -1,10 +1,20 @@
 import Link from "next/link";
 import {
   ArrowUpRight,
+  CalendarDays,
   CirclePlus,
   ClipboardCheck,
   ClipboardList,
+  Clock3,
+  FileEdit,
+  FileSpreadsheet,
+  Users,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { StaggerGroup, StaggerItem } from "@/components/ui/motion";
 
 type ExaminationSummary = {
   id: string;
@@ -23,6 +33,16 @@ const stateLabels: Record<ExaminationSummary["availability"], string> = {
   upcoming: "Upcoming",
   ongoing: "Ongoing",
   completed: "Completed",
+};
+
+const stateVariants: Record<
+  ExaminationSummary["availability"],
+  "neutral" | "primary" | "success" | "outline"
+> = {
+  draft: "neutral",
+  upcoming: "primary",
+  ongoing: "success",
+  completed: "outline",
 };
 
 function formatSchedule(value: Date | string) {
@@ -48,139 +68,190 @@ export function ExaminerDashboard({
   );
 
   return (
-    <div className="space-y-12">
-      <section className="flex flex-col justify-between gap-8 border-b border-border pb-10 md:flex-row md:items-end">
+    <div className="space-y-10">
+      <section className="flex flex-col justify-between gap-6 border-b border-border pb-8 md:flex-row md:items-end">
         <div className="max-w-3xl">
-          <p className="text-sm font-medium text-muted-foreground">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
             Examiner workspace
           </p>
-          <h1 className="mt-3 font-heading text-4xl leading-tight tracking-tight sm:text-5xl">
+          <h1 className="mt-2 font-heading text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
             Examination setup
           </h1>
-          <p className="mt-4 max-w-2xl text-base leading-7 text-muted-foreground">
-            Prepare question sets, set availability and enroll candidates
-            before an examination is published.
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
+            Prepare question sets, schedule availability windows, and enroll
+            candidates before publishing an examination.
           </p>
         </div>
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Link
-            className="inline-flex min-h-11 items-center justify-center gap-2 border border-border px-4 text-sm font-semibold transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            href="/examiner/evaluations"
-          >
-            <ClipboardCheck aria-hidden="true" className="size-4" />
-            Evaluation queue
-          </Link>
-          <Link
-            className="inline-flex min-h-11 items-center justify-center gap-2 bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:-translate-y-0.5 hover:bg-primary/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            href="/examiner/examinations/new"
-          >
-            <CirclePlus aria-hidden="true" className="size-4" />
-            Create examination
-          </Link>
+        <div className="flex flex-col gap-2.5 sm:flex-row">
+          <Button asChild size="lg" variant="outline">
+            <Link href="/examiner/evaluations">
+              <ClipboardCheck aria-hidden="true" className="size-4" />
+              Evaluation queue
+            </Link>
+          </Button>
+          <Button asChild size="lg">
+            <Link href="/examiner/examinations/new">
+              <CirclePlus aria-hidden="true" className="size-4" />
+              Create examination
+            </Link>
+          </Button>
         </div>
       </section>
 
-      <section aria-label="Examination overview" className="grid border-y border-border sm:grid-cols-3">
-        <div className="border-b border-border py-5 sm:border-b-0 sm:py-6 sm:pr-8">
-          <p className="text-sm text-muted-foreground">Examinations</p>
-          <p className="mt-2 font-heading text-3xl tabular-nums">
+      <section
+        aria-label="Examination overview"
+        className="grid gap-4 sm:grid-cols-3"
+      >
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              Examinations
+            </p>
+            <FileSpreadsheet
+              aria-hidden="true"
+              className="size-4 text-primary"
+            />
+          </div>
+          <p className="mt-2 font-heading text-3xl font-semibold tabular-nums">
             {examinations.length}
           </p>
-        </div>
-        <div className="border-b border-border py-5 sm:border-b-0 sm:border-l sm:px-8 sm:py-6">
-          <p className="text-sm text-muted-foreground">Drafts to review</p>
-          <p className="mt-2 font-heading text-3xl tabular-nums">
+        </Card>
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              Drafts to review
+            </p>
+            <FileEdit
+              aria-hidden="true"
+              className="size-4 text-warning"
+            />
+          </div>
+          <p className="mt-2 font-heading text-3xl font-semibold tabular-nums">
             {draftCount}
           </p>
-        </div>
-        <div className="py-5 sm:border-l sm:py-6 sm:pl-8">
-          <p className="text-sm text-muted-foreground">Enrolled places</p>
-          <p className="mt-2 font-heading text-3xl tabular-nums">
+        </Card>
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              Enrolled places
+            </p>
+            <Users aria-hidden="true" className="size-4 text-success" />
+          </div>
+          <p className="mt-2 font-heading text-3xl font-semibold tabular-nums">
             {candidateCount}
           </p>
-        </div>
+        </Card>
       </section>
 
-      <section>
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+      <section className="space-y-5">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="font-heading text-2xl">Your examinations</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
+            <h2 className="font-heading text-2xl font-semibold tracking-tight">
+              Your examinations
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
               {publishedCount} published · {draftCount} in draft
             </p>
           </div>
-          <Link
-            className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold underline-offset-4 transition hover:underline"
-            href="/examiner/questions"
-          >
-            <ClipboardList aria-hidden="true" className="size-4" />
-            Open question bank
-            <ArrowUpRight aria-hidden="true" className="size-4" />
-          </Link>
+          <Button asChild size="sm" variant="ghost">
+            <Link href="/examiner/questions">
+              <ClipboardList aria-hidden="true" className="size-4" />
+              Open question bank
+              <ArrowUpRight aria-hidden="true" className="size-4" />
+            </Link>
+          </Button>
         </div>
 
         {examinations.length === 0 ? (
-          <div className="border border-border bg-card px-6 py-12 sm:px-10">
-            <h3 className="font-heading text-2xl">No examinations yet</h3>
-            <p className="mt-3 max-w-xl text-base leading-7 text-muted-foreground">
-              Create a draft to add its instructions and schedule. Then build
-              the question set and enroll its candidates.
-            </p>
-            <Link
-              className="mt-6 inline-flex min-h-11 items-center border border-border px-4 text-sm font-semibold transition-colors hover:bg-muted"
-              href="/examiner/examinations/new"
-            >
-              Start a draft
-            </Link>
-          </div>
+          <EmptyState
+            action={
+              <Button asChild>
+                <Link href="/examiner/examinations/new">
+                  <CirclePlus aria-hidden="true" className="size-4" />
+                  Start a draft
+                </Link>
+              </Button>
+            }
+            description="Create a draft to add its instructions and schedule. Then build the question set and enroll its candidates."
+            icon={FileSpreadsheet}
+            title="No examinations yet"
+          />
         ) : (
-          <div className="divide-y divide-border border-y border-border">
+          <StaggerGroup className="space-y-3">
             {examinations.map((examination) => (
-              <Link
-                className="group grid gap-5 py-6 transition-colors hover:bg-muted/40 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] sm:items-center sm:px-3"
-                href={`/examiner/examinations/${examination.id}`}
-                key={examination.id}
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="truncate font-heading text-xl">
-                      {examination.title}
-                    </h3>
-                    <span className="border border-border px-2.5 py-1 text-xs font-medium">
-                      {stateLabels[examination.availability]}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {formatSchedule(examination.startsAt)} UTC
-                  </p>
-                </div>
-                <div className="grid grid-cols-3 gap-3 text-sm sm:text-right">
-                  <span>
-                    <strong className="block font-semibold tabular-nums">
-                      {examination.questionCount}
-                    </strong>
-                    <span className="text-muted-foreground">questions</span>
-                  </span>
-                  <span>
-                    <strong className="block font-semibold tabular-nums">
-                      {examination.candidateCount}
-                    </strong>
-                    <span className="text-muted-foreground">candidates</span>
-                  </span>
-                  <span>
-                    <strong className="block font-semibold tabular-nums">
-                      {examination.totalMarks}
-                    </strong>
-                    <span className="text-muted-foreground">marks</span>
-                  </span>
-                </div>
-                <ArrowUpRight
-                  aria-hidden="true"
-                  className="hidden size-5 text-muted-foreground transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 sm:block"
-                />
-              </Link>
+              <StaggerItem key={examination.id}>
+                <Link
+                  className="block rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  href={`/examiner/examinations/${examination.id}`}
+                >
+                  <Card
+                    className="group grid gap-5 p-5 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] sm:items-center sm:px-6"
+                    interactive
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h3 className="truncate font-heading text-lg font-semibold text-foreground transition-colors group-hover:text-primary sm:text-xl">
+                          {examination.title}
+                        </h3>
+                        <Badge
+                          dot={examination.availability === "ongoing"}
+                          pulse={examination.availability === "ongoing"}
+                          variant={stateVariants[examination.availability]}
+                        >
+                          {stateLabels[examination.availability]}
+                        </Badge>
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground sm:text-sm">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarDays
+                            aria-hidden="true"
+                            className="size-3.5"
+                          />
+                          {formatSchedule(examination.startsAt)} UTC
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Clock3 aria-hidden="true" className="size-3.5" />
+                          {examination.durationMinutes} min
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3 rounded-xl bg-surface-muted/50 px-4 py-2.5 text-center sm:bg-transparent sm:px-0 sm:py-0 sm:text-right">
+                      <span>
+                        <strong className="block text-base font-semibold tabular-nums text-foreground">
+                          {examination.questionCount}
+                        </strong>
+                        <span className="text-xs text-muted-foreground">
+                          questions
+                        </span>
+                      </span>
+                      <span>
+                        <strong className="block text-base font-semibold tabular-nums text-foreground">
+                          {examination.candidateCount}
+                        </strong>
+                        <span className="text-xs text-muted-foreground">
+                          candidates
+                        </span>
+                      </span>
+                      <span>
+                        <strong className="block text-base font-semibold tabular-nums text-foreground">
+                          {examination.totalMarks}
+                        </strong>
+                        <span className="text-xs text-muted-foreground">
+                          marks
+                        </span>
+                      </span>
+                    </div>
+
+                    <ArrowUpRight
+                      aria-hidden="true"
+                      className="hidden size-5 text-muted-foreground transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary sm:block"
+                    />
+                  </Card>
+                </Link>
+              </StaggerItem>
             ))}
-          </div>
+          </StaggerGroup>
         )}
       </section>
     </div>

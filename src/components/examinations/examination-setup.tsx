@@ -6,13 +6,31 @@ import {
   ArrowUp,
   Check,
   CirclePlus,
+  Rocket,
   Search,
   Trash2,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { useToast } from "@/components/feedback-provider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Spinner } from "@/components/ui/spinner";
+import { ErrorMessage } from "@/components/ui/error-message";
+import { Input, Select, Textarea } from "@/components/ui/form-controls";
+import { EVALIFY_EASE } from "@/components/ui/motion";
+import {
+  ApiClientError,
+  apiFetch,
+  resolveApiErrorMessage,
+} from "@/lib/http/client";
 
 type ExamSettings = {
   id: string;
@@ -58,22 +76,6 @@ function toUtcInput(value?: Date | string) {
   return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 16);
 }
 
-function issueMessages(result: { issues?: unknown }) {
-  if (!Array.isArray(result.issues)) return [];
-  return result.issues.map((issue) =>
-    typeof issue === "object" &&
-    issue !== null &&
-    "message" in issue &&
-    typeof issue.message === "string"
-      ? issue.message
-      : String(issue),
-  );
-}
-
-const fieldClass =
-  "mt-2 min-h-11 w-full border border-border bg-background px-3 text-base outline-none transition focus-visible:border-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
-const labelClass = "block text-sm font-medium";
-
 export function ExaminationSettingsForm({
   examination,
 }: {
@@ -86,9 +88,7 @@ export function ExaminationSettingsForm({
   const [instructions, setInstructions] = useState(
     examination?.instructions ?? "",
   );
-  const [startsAt, setStartsAt] = useState(
-    toUtcInput(examination?.startsAt),
-  );
+  const [startsAt, setStartsAt] = useState(toUtcInput(examination?.startsAt));
   const [endsAt, setEndsAt] = useState(toUtcInput(examination?.endsAt));
   const [durationMinutes, setDurationMinutes] = useState(
     String(examination?.durationMinutes ?? 60),
@@ -106,7 +106,9 @@ export function ExaminationSettingsForm({
     setNotice("");
 
     if (!startsAt || !endsAt) {
-      setNotice("Enter both the availability start and end times.");
+      const msg = "Enter both the availability start and end times.";
+      setNotice(msg);
+      toast("Missing schedule", "warning", { description: msg });
       return;
     }
 
@@ -117,20 +119,21 @@ export function ExaminationSettingsForm({
       Number.isNaN(endDate.getTime()) ||
       endDate <= startDate
     ) {
-      setNotice("The end time must be after the start time.");
+      const msg = "The end time must be after the start time.";
+      setNotice(msg);
+      toast("Invalid schedule", "warning", { description: msg });
       return;
     }
 
     setPending(true);
     try {
-      const response = await fetch(
+      const result = await apiFetch<{ examination: { id: string } }>(
         examination
           ? `/api/v1/examiner/examinations/${examination.id}`
           : "/api/v1/examiner/examinations",
         {
           method: examination ? "PATCH" : "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+          body: {
             title,
             instructions,
             startsAt: startDate.toISOString(),
@@ -138,152 +141,159 @@ export function ExaminationSettingsForm({
             durationMinutes: Number(durationMinutes),
             randomizeQuestions,
             randomizeOptions,
-          }),
+          },
         },
       );
-      const result = await response.json();
-
-      if (!response.ok) {
-        setNotice(
-          issueMessages(result).join(" ") ||
-            result.message ||
-            "The examination settings could not be saved.",
-        );
-        return;
-      }
 
       if (!examination) {
+        toast("Draft created", "success", {
+          description: "Add questions and candidates to prepare for publishing.",
+        });
         router.push(`/examiner/examinations/${result.examination.id}`);
         return;
       }
 
       setNotice("");
-      toast("Examination settings saved.");
+      toast("Examination settings saved.", "success");
       router.refresh();
-    } catch {
-      setNotice("The examination settings could not be saved. Try again.");
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError && err.issues.length > 0
+          ? err.issues.map((item) => item.message).join(" ")
+          : resolveApiErrorMessage(
+              err,
+              {},
+              "The examination settings could not be saved. Try again.",
+            );
+      setNotice(msg);
+      toast("Settings not saved", "error", { description: msg });
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <section className="border border-border bg-card p-5 sm:p-8">
-      <div className="mb-7">
-        <p className="text-sm font-medium text-muted-foreground">
+    <Card>
+      <CardHeader>
+        <span className="text-xs font-semibold uppercase tracking-wider text-primary">
           Examination details
-        </p>
-        <h2 className="mt-2 font-heading text-2xl">Settings and schedule</h2>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
+        </span>
+        <CardTitle>Settings and schedule</CardTitle>
+        <CardDescription>
           Availability is checked against server time. Enter schedule times in
           UTC.
-        </p>
-      </div>
+        </CardDescription>
+      </CardHeader>
 
-      <form className="grid gap-x-6 gap-y-5 md:grid-cols-2" onSubmit={saveSettings}>
-        <label className={`${labelClass} md:col-span-2`}>
-          Examination title
-          <input
-            className={fieldClass}
-            maxLength={180}
-            name="title"
-            onChange={(event) => setTitle(event.target.value)}
-            required
-            value={title}
-          />
-        </label>
-
-        <label className={`${labelClass} md:col-span-2`}>
-          Candidate instructions
-          <textarea
-            className={`${fieldClass} min-h-32 resize-y py-3`}
-            maxLength={8000}
-            name="instructions"
-            onChange={(event) => setInstructions(event.target.value)}
-            required
-            rows={4}
-            value={instructions}
-          />
-        </label>
-
-        <label className={labelClass}>
-          Available from (UTC)
-          <input
-            className={fieldClass}
-            onChange={(event) => setStartsAt(event.target.value)}
-            required
-            step="60"
-            type="datetime-local"
-            value={startsAt}
-          />
-        </label>
-        <label className={labelClass}>
-          Available until (UTC)
-          <input
-            className={fieldClass}
-            onChange={(event) => setEndsAt(event.target.value)}
-            required
-            step="60"
-            type="datetime-local"
-            value={endsAt}
-          />
-        </label>
-
-        <label className={labelClass}>
-          Duration (minutes)
-          <input
-            className={fieldClass}
-            max={1440}
-            min={1}
-            name="durationMinutes"
-            onChange={(event) => setDurationMinutes(event.target.value)}
-            required
-            type="number"
-            value={durationMinutes}
-          />
-        </label>
-
-        <div className="space-y-4 md:col-span-2">
-          <label className="flex min-h-11 items-center gap-3 text-sm">
-            <input
-              checked={randomizeQuestions}
-              className="size-4 accent-[#182d2b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              onChange={(event) => setRandomizeQuestions(event.target.checked)}
-              type="checkbox"
+      <CardContent>
+        <form
+          className="grid gap-x-6 gap-y-5 md:grid-cols-2"
+          onSubmit={saveSettings}
+        >
+          <label className="block space-y-2 text-sm font-medium text-foreground md:col-span-2">
+            <span>Examination title</span>
+            <Input
+              maxLength={180}
+              name="title"
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="e.g. Midterm Systems Engineering Examination"
+              required
+              value={title}
             />
-            Randomize objective question order
           </label>
-          <label className="flex min-h-11 items-center gap-3 text-sm">
-            <input
-              checked={randomizeOptions}
-              className="size-4 accent-[#182d2b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              onChange={(event) => setRandomizeOptions(event.target.checked)}
-              type="checkbox"
-            />
-            Randomize objective answer choices
-          </label>
-        </div>
 
-        <div className="flex flex-col items-start gap-3 md:col-span-2 sm:flex-row sm:items-center">
-          <button
-            className="min-h-11 w-full bg-primary px-6 text-sm font-semibold text-primary-foreground transition hover:-translate-y-0.5 hover:bg-primary/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-wait disabled:opacity-60 sm:w-auto"
-            disabled={pending}
-            type="submit"
-          >
-            {pending
-              ? <Spinner label="Saving examination" />
-              : examination
-                ? "Save settings"
-                : "Create draft"}
-          </button>
-          {notice && (
-            <p aria-live="polite" className="text-sm text-destructive" role="alert">
-              {notice}
-            </p>
-          )}
-        </div>
-      </form>
-    </section>
+          <label className="block space-y-2 text-sm font-medium text-foreground md:col-span-2">
+            <span>Candidate instructions</span>
+            <Textarea
+              className="min-h-32 resize-y"
+              maxLength={8000}
+              name="instructions"
+              onChange={(event) => setInstructions(event.target.value)}
+              placeholder="Provide timing rules, permitted materials, and answer guidance…"
+              required
+              rows={4}
+              value={instructions}
+            />
+          </label>
+
+          <label className="block space-y-2 text-sm font-medium text-foreground">
+            <span>Available from (UTC)</span>
+            <Input
+              onChange={(event) => setStartsAt(event.target.value)}
+              required
+              step="60"
+              type="datetime-local"
+              value={startsAt}
+            />
+          </label>
+          <label className="block space-y-2 text-sm font-medium text-foreground">
+            <span>Available until (UTC)</span>
+            <Input
+              onChange={(event) => setEndsAt(event.target.value)}
+              required
+              step="60"
+              type="datetime-local"
+              value={endsAt}
+            />
+          </label>
+
+          <label className="block space-y-2 text-sm font-medium text-foreground">
+            <span>Duration (minutes)</span>
+            <Input
+              max={1440}
+              min={1}
+              name="durationMinutes"
+              onChange={(event) => setDurationMinutes(event.target.value)}
+              required
+              type="number"
+              value={durationMinutes}
+            />
+          </label>
+
+          <div className="grid gap-3 rounded-xl border border-border bg-surface-muted/35 p-4 md:col-span-2 sm:grid-cols-2">
+            <label className="flex min-h-10 cursor-pointer items-center gap-3 text-sm font-medium text-foreground">
+              <input
+                checked={randomizeQuestions}
+                className="size-4 accent-primary"
+                onChange={(event) =>
+                  setRandomizeQuestions(event.target.checked)
+                }
+                type="checkbox"
+              />
+              Randomize objective question order
+            </label>
+            <label className="flex min-h-10 cursor-pointer items-center gap-3 text-sm font-medium text-foreground">
+              <input
+                checked={randomizeOptions}
+                className="size-4 accent-primary"
+                onChange={(event) => setRandomizeOptions(event.target.checked)}
+                type="checkbox"
+              />
+              Randomize objective answer choices
+            </label>
+          </div>
+
+          {notice ? (
+            <div className="md:col-span-2">
+              <ErrorMessage onDismiss={() => setNotice("")} variant="banner">
+                {notice}
+              </ErrorMessage>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3 md:col-span-2">
+            <Button
+              loading={pending}
+              loadingText="Saving examination…"
+              size="lg"
+              type="submit"
+            >
+              {examination ? "Save settings" : "Create draft"}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -335,7 +345,10 @@ export function ExaminationContents({
   const toast = useToast();
 
   const assignedQuestionIds = useMemo(
-    () => new Set(assignments.map((question) => question.sourceQuestionId ?? question.id)),
+    () =>
+      new Set(
+        assignments.map((question) => question.sourceQuestionId ?? question.id),
+      ),
     [assignments],
   );
   const availableQuestions = questionBank.filter(
@@ -354,33 +367,28 @@ export function ExaminationContents({
     setPendingOperation("add-question");
     setMessage("");
     try {
-      const response = await fetch(
-        `/api/v1/examiner/examinations/${examination.id}/questions`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ questionId: selectedQuestion }),
-        },
-      );
-      const result = await response.json();
-      if (!response.ok) {
-        setMessage(
-          result.error === "question_already_assigned"
-            ? "This question is already assigned."
-            : "That question could not be added.",
-        );
-        return;
-      }
+      const result = await apiFetch<{
+        question: Question & { id: string; position: number };
+      }>(`/api/v1/examiner/examinations/${examination.id}/questions`, {
+        method: "POST",
+        body: { questionId: selectedQuestion },
+      });
       setAssignments((current) => [
         ...current,
         { ...result.question, marksInput: String(result.question.marks) },
       ]);
       setSelectedQuestion("");
       setMessage("");
-      toast("Question added to this examination.");
+      toast("Question added to this examination.", "success");
       router.refresh();
-    } catch {
-      setMessage("The question could not be added. Try again.");
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        { question_already_assigned: "This question is already assigned." },
+        "The question could not be added. Try again.",
+      );
+      setMessage(msg);
+      toast("Question not added", "error", { description: msg });
     } finally {
       setPending(false);
       setPendingOperation(null);
@@ -392,7 +400,10 @@ export function ExaminationContents({
     if (nextIndex < 0 || nextIndex >= assignments.length) return;
     setAssignments((current) => {
       const updated = [...current];
-      [updated[index], updated[nextIndex]] = [updated[nextIndex], updated[index]];
+      [updated[index], updated[nextIndex]] = [
+        updated[nextIndex],
+        updated[index],
+      ];
       return updated.map((question, position) => ({
         ...question,
         position: position + 1,
@@ -409,30 +420,24 @@ export function ExaminationContents({
       marks: Number(question.marksInput),
     }));
     if (
-      items.some(
-        (item) => !Number.isInteger(item.marks) || item.marks < 1,
-      )
+      items.some((item) => !Number.isInteger(item.marks) || item.marks < 1)
     ) {
-      setMessage("Enter a positive whole-number mark for each question.");
+      const msg = "Enter a positive whole-number mark for each question.";
+      setMessage(msg);
+      toast("Invalid marks", "warning", { description: msg });
       setPending(false);
       setPendingOperation(null);
       return;
     }
 
     try {
-      const response = await fetch(
+      await apiFetch(
         `/api/v1/examiner/examinations/${examination.id}/questions`,
         {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items }),
+          body: { items },
         },
       );
-      const result = await response.json();
-      if (!response.ok) {
-        setMessage(result.message ?? "The question order could not be saved.");
-        return;
-      }
       setAssignments((current) =>
         current.map((question, position) => ({
           ...question,
@@ -441,10 +446,16 @@ export function ExaminationContents({
         })),
       );
       setMessage("");
-      toast("Question order and marks saved.");
+      toast("Question order and marks saved.", "success");
       router.refresh();
-    } catch {
-      setMessage("The question order could not be saved. Try again.");
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        {},
+        "The question order could not be saved. Try again.",
+      );
+      setMessage(msg);
+      toast("Order not saved", "error", { description: msg });
     } finally {
       setPending(false);
       setPendingOperation(null);
@@ -456,29 +467,29 @@ export function ExaminationContents({
     setPendingOperation("remove-question");
     setMessage("");
     try {
-      const response = await fetch(
+      await apiFetch(
         `/api/v1/examiner/examinations/${examination.id}/questions/${assignmentId}`,
         { method: "DELETE" },
       );
-      const result = await response.json();
-      if (!response.ok) {
-        setMessage(
-          result.error === "published_question_required"
-            ? "A published examination must keep at least one question."
-            : "The question could not be removed.",
-        );
-        return;
-      }
       setAssignments((current) =>
         current
           .filter((question) => question.id !== assignmentId)
           .map((question, index) => ({ ...question, position: index + 1 })),
       );
       setMessage("");
-      toast("Question removed.");
+      toast("Question removed.", "info");
       router.refresh();
-    } catch {
-      setMessage("The question could not be removed. Try again.");
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        {
+          published_question_required:
+            "A published examination must keep at least one question.",
+        },
+        "The question could not be removed. Try again.",
+      );
+      setMessage(msg);
+      toast("Could not remove question", "error", { description: msg });
     } finally {
       setPending(false);
       setPendingOperation(null);
@@ -490,18 +501,22 @@ export function ExaminationContents({
     setSearching(true);
     setMessage("");
     try {
-      const response = await fetch(
+      const result = await apiFetch<{ candidates: CandidateMatch[] }>(
         `/api/v1/examiner/candidates?search=${encodeURIComponent(candidateSearch)}`,
       );
-      const result = await response.json();
-      if (!response.ok) {
-        setMessage(result.message ?? "Enter at least two characters to search.");
-        return;
-      }
       setCandidateMatches(result.candidates);
-      if (result.candidates.length === 0) setMessage("No matching accounts.");
-    } catch {
-      setMessage("Candidate accounts could not be searched. Try again.");
+      if (result.candidates.length === 0) {
+        setMessage("No matching accounts.");
+        toast("No matching accounts", "info");
+      }
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        {},
+        "Candidate accounts could not be searched. Try again.",
+      );
+      setMessage(msg);
+      toast("Search failed", "error", { description: msg });
     } finally {
       setSearching(false);
     }
@@ -512,23 +527,13 @@ export function ExaminationContents({
     setPendingOperation("enroll");
     setMessage("");
     try {
-      const response = await fetch(
+      await apiFetch(
         `/api/v1/examiner/examinations/${examination.id}/enrollments`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ candidateId }),
+          body: { candidateId },
         },
       );
-      const result = await response.json();
-      if (!response.ok) {
-        setMessage(
-          result.error === "already_enrolled"
-            ? "This candidate is already enrolled."
-            : "This candidate could not be enrolled.",
-        );
-        return;
-      }
       const candidate = candidateMatches.find((item) => item.id === candidateId);
       if (candidate) {
         setCandidates((current) =>
@@ -541,10 +546,16 @@ export function ExaminationContents({
         current.filter((item) => item.id !== candidateId),
       );
       setMessage("");
-      toast("Candidate enrolled.");
+      toast("Candidate enrolled.", "success");
       router.refresh();
-    } catch {
-      setMessage("The candidate could not be enrolled. Try again.");
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        { already_enrolled: "This candidate is already enrolled." },
+        "The candidate could not be enrolled. Try again.",
+      );
+      setMessage(msg);
+      toast("Enrollment failed", "error", { description: msg });
     } finally {
       setPending(false);
       setPendingOperation(null);
@@ -556,27 +567,27 @@ export function ExaminationContents({
     setPendingOperation("remove-candidate");
     setMessage("");
     try {
-      const response = await fetch(
+      await apiFetch(
         `/api/v1/examiner/examinations/${examination.id}/enrollments/${candidateId}`,
         { method: "DELETE" },
       );
-      const result = await response.json();
-      if (!response.ok) {
-        setMessage(
-          result.error === "published_candidate_required"
-            ? "A published examination must keep at least one enrolled candidate."
-            : "This enrollment could not be removed.",
-        );
-        return;
-      }
       setCandidates((current) =>
         current.filter((candidate) => candidate.id !== candidateId),
       );
       setMessage("");
-      toast("Enrollment removed.");
+      toast("Enrollment removed.", "info");
       router.refresh();
-    } catch {
-      setMessage("This enrollment could not be removed. Try again.");
+    } catch (err) {
+      const msg = resolveApiErrorMessage(
+        err,
+        {
+          published_candidate_required:
+            "A published examination must keep at least one enrolled candidate.",
+        },
+        "This enrollment could not be removed. Try again.",
+      );
+      setMessage(msg);
+      toast("Could not remove enrollment", "error", { description: msg });
     } finally {
       setPending(false);
       setPendingOperation(null);
@@ -590,27 +601,31 @@ export function ExaminationContents({
     setPublicationMessage("");
     setIssues([]);
     try {
-      const response = await fetch(
+      await apiFetch(
         `/api/v1/examiner/examinations/${examination.id}/publish`,
         { method: "POST" },
       );
-      const result = await response.json();
-      if (!response.ok) {
-        setIssues(result.issues ?? []);
-        setPublicationMessage(
-          result.issues?.length
-            ? "Complete these items before publishing:"
-            : "The examination could not be published.",
-        );
-        return;
-      }
       setPublicationMessage("");
-      toast("Examination published.");
+      toast("Examination published.", "success", {
+        description: "Enrolled candidates can now see availability details.",
+      });
       router.refresh();
-    } catch {
-      setPublicationMessage(
-        "The examination could not be published. Try again.",
-      );
+    } catch (err) {
+      if (err instanceof ApiClientError && err.issues.length > 0) {
+        setIssues(err.issues.map((item) => item.message));
+        setPublicationMessage("Complete these items before publishing:");
+        toast("Cannot publish yet", "warning", {
+          description: err.issues[0]?.message,
+        });
+      } else {
+        const msg = resolveApiErrorMessage(
+          err,
+          {},
+          "The examination could not be published. Try again.",
+        );
+        setPublicationMessage(msg);
+        toast("Publish failed", "error", { description: msg });
+      }
     } finally {
       setPending(false);
       setPendingOperation(null);
@@ -619,284 +634,305 @@ export function ExaminationContents({
 
   return (
     <div className="space-y-8">
-      <section className="border border-border bg-card p-5 sm:p-8">
-        <div className="flex flex-wrap items-end justify-between gap-5">
+      {message ? (
+        <ErrorMessage onDismiss={() => setMessage("")} variant="banner">
+          {message}
+        </ErrorMessage>
+      ) : null}
+
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-sm font-medium text-muted-foreground">
+            <span className="text-xs font-semibold uppercase tracking-wider text-primary">
               Question set
-            </p>
-            <h2 className="mt-2 font-heading text-2xl">Assigned questions</h2>
+            </span>
+            <CardTitle className="mt-1">Assigned questions</CardTitle>
           </div>
-          <p className="text-sm text-muted-foreground">
-            {assignments.length} questions ·{" "}
-            <strong className="font-semibold text-foreground">
-              {totalMarks} total marks
-            </strong>
-          </p>
-        </div>
+          <Badge variant="outline">
+            {assignments.length} questions · {totalMarks} total marks
+          </Badge>
+        </CardHeader>
 
-        {assignments.length > 0 ? (
-          <ol className="mt-6 divide-y divide-border border-y border-border">
-            {assignments.map((question, index) => (
-              <li
-                className="grid gap-4 py-5 sm:grid-cols-[auto_minmax(0,1fr)_auto]"
-                key={question.id}
-              >
-                <span className="grid size-9 place-items-center border border-border text-sm tabular-nums">
-                  {index + 1}
-                </span>
-                <div className="min-w-0">
-                  <p className="font-medium leading-6">{question.prompt}</p>
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {question.category} ·{" "}
-                    {question.type === "SINGLE_CHOICE"
-                      ? "Single answer"
-                      : question.type === "MULTIPLE_SELECT"
-                        ? "Multiple select"
-                        : "Written response"}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 sm:justify-end">
-                  <label className="text-sm text-muted-foreground">
-                    Marks
-                    <input
-                      aria-label={`Marks for question ${index + 1}`}
-                      className="ml-2 h-10 w-20 border border-border bg-background px-2 text-base text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-                      min={1}
-                      onChange={(event) =>
-                        setAssignments((current) =>
-                          current.map((item) =>
-                            item.id === question.id
-                              ? { ...item, marksInput: event.target.value }
-                              : item,
-                          ),
-                        )
-                      }
-                      type="number"
-                      value={question.marksInput}
-                    />
-                  </label>
-                  <button
-                    aria-label={`Move question ${index + 1} up`}
-                    className="grid size-10 place-items-center border border-border transition hover:bg-muted disabled:opacity-40"
-                    disabled={pending || index === 0 || isCompleted}
-                    onClick={() => moveQuestion(index, -1)}
-                    type="button"
+        <CardContent className="space-y-5">
+          {assignments.length > 0 ? (
+            <ol className="space-y-3">
+              <AnimatePresence initial={false}>
+                {assignments.map((question, index) => (
+                  <motion.li
+                    animate={{ opacity: 1, y: 0 }}
+                    className="grid gap-4 rounded-xl border border-border bg-surface-muted/35 p-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"
+                    exit={{ opacity: 0, height: 0 }}
+                    initial={{ opacity: 0, y: -4 }}
+                    key={question.id}
+                    layout
+                    transition={{ duration: 0.18, ease: EVALIFY_EASE }}
                   >
-                    <ArrowUp aria-hidden="true" className="size-4" />
-                  </button>
-                  <button
-                    aria-label={`Move question ${index + 1} down`}
-                    className="grid size-10 place-items-center border border-border transition hover:bg-muted disabled:opacity-40"
-                    disabled={
-                      pending || index === assignments.length - 1 || isCompleted
-                    }
-                    onClick={() => moveQuestion(index, 1)}
-                    type="button"
-                  >
-                    <ArrowDown aria-hidden="true" className="size-4" />
-                  </button>
-                  <button
-                    aria-label={`Remove question ${index + 1}`}
-                    className="grid size-10 place-items-center border border-border text-muted-foreground transition hover:border-destructive hover:text-destructive disabled:opacity-40"
-                    disabled={pending || isCompleted}
-                    onClick={() =>
-                      setRemovalPrompt({
-                        type: "question",
-                        id: question.id,
-                        label: question.prompt.slice(0, 100),
-                      })
-                    }
-                    type="button"
-                  >
-                    {pendingOperation === "remove-question" ? (
-                      <Spinner label="Removing question" />
-                    ) : (
-                      <Trash2 aria-hidden="true" className="size-4" />
-                    )}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <p className="mt-6 border-y border-border py-8 text-sm text-muted-foreground">
-            No questions assigned. Add a reusable question below.
-          </p>
-        )}
+                    <span className="grid size-9 place-items-center rounded-lg border border-border bg-card text-xs font-semibold tabular-nums text-foreground">
+                      {index + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-medium leading-6 text-foreground">
+                        {question.prompt}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
+                        {question.category} ·{" "}
+                        {question.type === "SINGLE_CHOICE"
+                          ? "Single answer"
+                          : question.type === "MULTIPLE_SELECT"
+                            ? "Multiple select"
+                            : "Written response"}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                      <label className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                        <span>Marks</span>
+                        <Input
+                          aria-label={`Marks for question ${index + 1}`}
+                          className="h-9 min-h-9 w-20 px-2.5 text-sm tabular-nums"
+                          min={1}
+                          onChange={(event) =>
+                            setAssignments((current) =>
+                              current.map((item) =>
+                                item.id === question.id
+                                  ? { ...item, marksInput: event.target.value }
+                                  : item,
+                              ),
+                            )
+                          }
+                          type="number"
+                          value={question.marksInput}
+                        />
+                      </label>
+                      <Button
+                        aria-label={`Move question ${index + 1} up`}
+                        disabled={pending || index === 0 || isCompleted}
+                        onClick={() => moveQuestion(index, -1)}
+                        size="icon-sm"
+                        type="button"
+                        variant="outline"
+                      >
+                        <ArrowUp aria-hidden="true" className="size-4" />
+                      </Button>
+                      <Button
+                        aria-label={`Move question ${index + 1} down`}
+                        disabled={
+                          pending ||
+                          index === assignments.length - 1 ||
+                          isCompleted
+                        }
+                        onClick={() => moveQuestion(index, 1)}
+                        size="icon-sm"
+                        type="button"
+                        variant="outline"
+                      >
+                        <ArrowDown aria-hidden="true" className="size-4" />
+                      </Button>
+                      <Button
+                        aria-label={`Remove question ${index + 1}`}
+                        disabled={pending || isCompleted}
+                        loading={pendingOperation === "remove-question"}
+                        onClick={() =>
+                          setRemovalPrompt({
+                            type: "question",
+                            id: question.id,
+                            label: question.prompt.slice(0, 100),
+                          })
+                        }
+                        size="icon-sm"
+                        type="button"
+                        variant="destructive"
+                      >
+                        <Trash2 aria-hidden="true" className="size-4" />
+                      </Button>
+                    </div>
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+            </ol>
+          ) : (
+            <p className="rounded-xl border border-dashed border-border px-4 py-7 text-sm text-muted-foreground">
+              No questions assigned. Add a reusable question below.
+            </p>
+          )}
 
-        <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <form className="flex flex-col gap-3 sm:flex-row" onSubmit={addQuestion}>
-            <label className="sr-only" htmlFor="question-bank-select">
-              Question from the bank
-            </label>
-            <select
-              className="min-h-11 min-w-0 border border-border bg-background px-3 text-sm sm:min-w-72"
-              disabled={pending || isCompleted || availableQuestions.length === 0}
-              id="question-bank-select"
-              onChange={(event) => setSelectedQuestion(event.target.value)}
-              required
-              value={selectedQuestion}
+          <div className="flex flex-col gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
+            <form
+              className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
+              onSubmit={addQuestion}
             >
-              <option value="">
-                {availableQuestions.length
-                  ? "Choose a question"
-                  : "No unassigned bank questions"}
-              </option>
-              {availableQuestions.map((question) => (
-                <option key={question.id} value={question.id}>
-                  {question.category} · {question.prompt.slice(0, 64)}
+              <label className="sr-only" htmlFor="question-bank-select">
+                Question from the bank
+              </label>
+              <Select
+                className="sm:min-w-72"
+                disabled={
+                  pending || isCompleted || availableQuestions.length === 0
+                }
+                id="question-bank-select"
+                onChange={(event) => setSelectedQuestion(event.target.value)}
+                required
+                value={selectedQuestion}
+              >
+                <option value="">
+                  {availableQuestions.length
+                    ? "Choose a question"
+                    : "No unassigned bank questions"}
                 </option>
-              ))}
-            </select>
-            <button
-              className="inline-flex min-h-11 items-center justify-center gap-2 border border-border px-4 text-sm font-semibold transition-colors hover:bg-muted disabled:opacity-50"
-              disabled={pending || isCompleted || !selectedQuestion}
-              type="submit"
+                {availableQuestions.map((question) => (
+                  <option key={question.id} value={question.id}>
+                    {question.category} · {question.prompt.slice(0, 64)}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                disabled={pending || isCompleted || !selectedQuestion}
+                loading={pendingOperation === "add-question"}
+                loadingText="Adding…"
+                type="submit"
+                variant="outline"
+              >
+                <CirclePlus aria-hidden="true" className="size-4" />
+                Add question
+              </Button>
+            </form>
+
+            <Button
+              disabled={pending || isCompleted || assignments.length === 0}
+              loading={pendingOperation === "save-questions"}
+              loadingText="Saving…"
+              onClick={saveQuestions}
+              type="button"
             >
-              <CirclePlus aria-hidden="true" className="size-4" />
-              {pendingOperation === "add-question" ? <Spinner label="Adding question" /> : "Add question"}
-            </button>
-          </form>
-          <button
-            className="min-h-11 bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/85 disabled:opacity-50"
-            disabled={pending || isCompleted || assignments.length === 0}
-            onClick={saveQuestions}
-            type="button"
-          >
-            {pendingOperation === "save-questions" ? <Spinner label="Saving questions" /> : "Save order and marks"}
-          </button>
-        </div>
-      </section>
+              Save order and marks
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
-      <section className="border border-border bg-card p-5 sm:p-8">
-        <div className="mb-6">
-          <p className="text-sm font-medium text-muted-foreground">
+      <Card>
+        <CardHeader>
+          <span className="text-xs font-semibold uppercase tracking-wider text-primary">
             Candidate access
-          </p>
-          <h2 className="mt-2 font-heading text-2xl">Enrollment list</h2>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Enrollment grants eligibility only. It does not create an attempt
-            or start the examination clock.
-          </p>
-        </div>
+          </span>
+          <CardTitle>Enrollment list</CardTitle>
+          <CardDescription>
+            Enrollment grants eligibility only. It does not create an attempt or
+            start the examination clock.
+          </CardDescription>
+        </CardHeader>
 
-        <form
-          className="flex flex-col gap-3 sm:flex-row"
-          onSubmit={findCandidates}
-        >
-          <label className="sr-only" htmlFor="candidate-search">
-            Search candidate accounts by email
-          </label>
-          <input
-            className={`${fieldClass} mt-0`}
-            id="candidate-search"
-            minLength={2}
-            onChange={(event) => setCandidateSearch(event.target.value)}
-            placeholder="Search candidate email"
-            value={candidateSearch}
-          />
-          <button
-            className="inline-flex min-h-11 items-center justify-center gap-2 border border-border px-5 text-sm font-semibold transition-colors hover:bg-muted disabled:opacity-50"
-            disabled={searching || candidateSearch.trim().length < 2}
-            type="submit"
+        <CardContent className="space-y-5">
+          <form
+            className="flex flex-col gap-2.5 sm:flex-row"
+            onSubmit={findCandidates}
           >
-            <Search aria-hidden="true" className="size-4" />
-            {searching ? <Spinner label="Searching candidates" /> : "Find candidate"}
-          </button>
-        </form>
+            <label className="sr-only" htmlFor="candidate-search">
+              Search candidate accounts by email
+            </label>
+            <Input
+              className="flex-1"
+              id="candidate-search"
+              minLength={2}
+              onChange={(event) => setCandidateSearch(event.target.value)}
+              placeholder="Search candidate email…"
+              value={candidateSearch}
+            />
+            <Button
+              disabled={searching || candidateSearch.trim().length < 2}
+              loading={searching}
+              loadingText="Searching…"
+              type="submit"
+              variant="outline"
+            >
+              <Search aria-hidden="true" className="size-4" />
+              Find candidate
+            </Button>
+          </form>
 
-        {candidateMatches.length > 0 && (
-          <ul className="mt-4 divide-y divide-border border-y border-border">
-            {candidateMatches.map((candidate) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-3 py-3"
-                key={candidate.id}
-              >
-                <span className="text-sm">{candidate.email}</span>
-                <button
-                  className="inline-flex min-h-10 items-center gap-2 border border-border px-4 text-sm font-semibold transition-colors hover:bg-muted disabled:opacity-50"
-                  disabled={
-                    pending ||
-                    isCompleted ||
-                    candidates.some((item) => item.id === candidate.id)
-                  }
-                  onClick={() => enroll(candidate.id)}
-                  type="button"
+          {candidateMatches.length > 0 ? (
+            <ul className="divide-y divide-border rounded-xl border border-primary/25 bg-primary-subtle/35">
+              {candidateMatches.map((candidate) => (
+                <li
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  key={candidate.id}
                 >
-                  {pendingOperation === "enroll" ? (
-                    <Spinner label="Enrolling candidate" />
-                  ) : (
-                    <>
-                      <CirclePlus aria-hidden="true" className="size-4" />
-                      Enroll
-                    </>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {candidates.length > 0 ? (
-          <ul className="mt-7 divide-y divide-border border-y border-border">
-            {candidates.map((candidate) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-3 py-4"
-                key={candidate.id}
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <Check
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-[#182d2b]"
-                  />
-                  <span className="truncate text-sm font-medium">
+                  <span className="text-sm font-medium text-foreground">
                     {candidate.email}
                   </span>
-                </div>
-                <button
-                  className="min-h-10 px-3 text-sm text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline disabled:opacity-40"
-                  disabled={pending || isCompleted}
-                  onClick={() =>
-                    setRemovalPrompt({
-                      type: "candidate",
-                      id: candidate.id,
-                      label: candidate.email,
-                    })
-                  }
-                  type="button"
+                  <Button
+                    disabled={
+                      pending ||
+                      isCompleted ||
+                      candidates.some((item) => item.id === candidate.id)
+                    }
+                    loading={pendingOperation === "enroll"}
+                    loadingText="Enrolling…"
+                    onClick={() => void enroll(candidate.id)}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <CirclePlus aria-hidden="true" className="size-4" />
+                    Enroll
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {candidates.length > 0 ? (
+            <ul className="divide-y divide-border rounded-xl border border-border">
+              {candidates.map((candidate) => (
+                <li
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                  key={candidate.id}
                 >
-                  {pendingOperation === "remove-candidate" ? (
-                    <Spinner label="Removing enrollment" />
-                  ) : (
-                    "Remove enrollment"
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-6 text-sm text-muted-foreground">
-            No candidates enrolled yet.
-          </p>
-        )}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-success-subtle text-success">
+                      <Check aria-hidden="true" className="size-3.5" />
+                    </span>
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {candidate.email}
+                    </span>
+                  </div>
+                  <Button
+                    disabled={pending || isCompleted}
+                    loading={pendingOperation === "remove-candidate"}
+                    loadingText="Removing…"
+                    onClick={() =>
+                      setRemovalPrompt({
+                        type: "candidate",
+                        id: candidate.id,
+                        label: candidate.email,
+                      })
+                    }
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Remove enrollment
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="rounded-xl border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
+              No candidates enrolled yet.
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
-      </section>
-
-      {message && (
-        <p aria-live="polite" className="text-sm text-destructive" role="alert">
-          {message}
-        </p>
-      )}
       <PublicationReview
         examination={examination}
         isCompleted={isCompleted}
-        pending={pending}
-        loading={pendingOperation === "publish"}
-        publish={() => setPublishPromptOpen(true)}
         issues={issues}
+        loading={pendingOperation === "publish"}
         message={publicationMessage}
+        pending={pending}
+        publish={() => setPublishPromptOpen(true)}
       />
+
       <ConfirmDialog
         confirmLabel="Publish examination"
         description="Publishing makes this examination available to its enrolled candidates according to the schedule."
@@ -906,10 +942,15 @@ export function ExaminationContents({
         }}
         onOpenChange={setPublishPromptOpen}
         open={publishPromptOpen}
+        pending={pendingOperation === "publish"}
         title="Publish this examination?"
       />
       <ConfirmDialog
-        confirmLabel={removalPrompt?.type === "question" ? "Remove question" : "Remove enrollment"}
+        confirmLabel={
+          removalPrompt?.type === "question"
+            ? "Remove question"
+            : "Remove enrollment"
+        }
         destructive
         description={
           removalPrompt?.type === "question"
@@ -927,7 +968,11 @@ export function ExaminationContents({
         }}
         open={removalPrompt !== null}
         pending={pending}
-        title={removalPrompt?.type === "question" ? "Remove this question?" : "Remove enrollment?"}
+        title={
+          removalPrompt?.type === "question"
+            ? "Remove this question?"
+            : "Remove enrollment?"
+        }
       />
     </div>
   );
@@ -956,64 +1001,100 @@ function PublicationReview({
   message: string;
 }) {
   const checks = [
-    { label: "Candidate instructions", ready: examination.instructions.trim().length > 0 },
-    { label: "Schedule and duration", ready: examination.durationMinutes > 0 && new Date(examination.endsAt) > new Date(examination.startsAt) },
+    {
+      label: "Candidate instructions",
+      ready: examination.instructions.trim().length > 0,
+    },
+    {
+      label: "Schedule and duration",
+      ready:
+        examination.durationMinutes > 0 &&
+        new Date(examination.endsAt) > new Date(examination.startsAt),
+    },
     { label: "Question set", ready: examination.questions.length > 0 },
     { label: "Enrolled candidates", ready: examination.candidates.length > 0 },
   ];
 
   return (
-    <section className="border border-border bg-[#182d2b] p-5 text-white sm:p-8">
-      <div className="grid gap-8 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+    <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#0b0c0e] p-6 text-[#eef0f3] shadow-md sm:p-8">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -right-20 -top-20 size-64 rounded-full bg-[#1f2de6]/30 blur-[80px]"
+      />
+      <div className="relative z-10 grid gap-8 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
         <div>
-          <p className="text-sm font-medium text-white/65">Final review</p>
-          <h2 className="mt-2 font-heading text-2xl">Publication checklist</h2>
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#6779ff]">
+            Final review
+          </p>
+          <h2 className="mt-1.5 font-heading text-2xl font-semibold text-white">
+            Publication checklist
+          </h2>
           <ul className="mt-5 grid gap-3 sm:grid-cols-2">
             {checks.map((check) => (
-              <li className="flex items-center gap-2 text-sm" key={check.label}>
+              <li className="flex items-center gap-2.5 text-sm" key={check.label}>
                 <span
                   aria-hidden="true"
-                  className={`grid size-5 place-items-center border ${check.ready ? "border-white/30 bg-white/15" : "border-white/30"}`}
+                  className={`grid size-5 place-items-center rounded-md border ${
+                    check.ready
+                      ? "border-[#34d399]/50 bg-[#34d399]/20 text-[#34d399]"
+                      : "border-white/25 bg-white/5"
+                  }`}
                 >
                   {check.ready ? <Check className="size-3.5" /> : null}
                 </span>
-                <span>{check.label}</span>
+                <span className={check.ready ? "text-white" : "text-white/70"}>
+                  {check.label}
+                </span>
               </li>
             ))}
           </ul>
-          <p className="mt-5 max-w-2xl text-sm leading-6 text-white/70">
+          <p className="mt-5 max-w-2xl text-sm leading-6 text-white/65">
             The server checks every requirement again when you publish. Enrolled
             candidates will see instructions and availability, but no questions
-            in this phase.
+            until the attempt opens.
           </p>
         </div>
+
         {examination.status === "DRAFT" ? (
-          <button
-            className="min-h-12 bg-white px-6 text-sm font-semibold text-[#182d2b] transition hover:-translate-y-0.5 hover:bg-white/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
+          <Button
+            className="bg-white text-[#0b0c0e] hover:bg-white/90"
             disabled={pending || isCompleted}
+            loading={loading}
+            loadingText="Checking requirements…"
             onClick={publish}
+            size="lg"
             type="button"
           >
-            {loading ? <Spinner label="Checking requirements" /> : "Publish examination"}
-          </button>
+            <Rocket aria-hidden="true" className="size-4" />
+            Publish examination
+          </Button>
         ) : (
-          <p className="border border-white/30 px-5 py-3 text-sm font-semibold">
+          <span className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white">
+            <Check aria-hidden="true" className="size-4 text-[#34d399]" />
             Published
-          </p>
+          </span>
         )}
       </div>
-      {message && (
-        <p aria-live="polite" className="mt-5 text-sm text-white" role="alert">
+
+      {message ? (
+        <p
+          aria-live="polite"
+          className="relative z-10 mt-5 text-sm font-medium text-[#f87171]"
+          role="alert"
+        >
           {message}
         </p>
-      )}
-      {issues.length > 0 && (
-        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-white/85" role="alert">
+      ) : null}
+      {issues.length > 0 ? (
+        <ul
+          className="relative z-10 mt-2.5 list-disc space-y-1 pl-5 text-sm text-white/85"
+          role="alert"
+        >
           {issues.map((issue) => (
             <li key={issue}>{issue}</li>
           ))}
         </ul>
-      )}
+      ) : null}
     </section>
   );
 }

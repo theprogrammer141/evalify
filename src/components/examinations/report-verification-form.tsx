@@ -1,44 +1,100 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState, useTransition, type FormEvent } from "react";
+import { ArrowRight, CheckCircle2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ErrorMessage } from "@/components/ui/error-message";
+import { Input } from "@/components/ui/form-controls";
+
+const TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 
 export function ReportVerificationForm() {
   const router = useRouter();
   const [token, setToken] = useState("");
+  const [error, setError] = useState("");
+  const [isPending, startTransition] = useTransition();
+
+  const normalized = token.trim().toLowerCase();
+  const isValidFormat = TOKEN_PATTERN.test(normalized);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    router.push(`/verify/${token.trim()}`);
+    setError("");
+
+    if (!normalized) {
+      setError("Enter the 64-character verification identifier from the report.");
+      return;
+    }
+
+    if (!isValidFormat) {
+      setError(
+        "The verification identifier must be 64 lowercase hexadecimal characters (0–9, a–f).",
+      );
+      return;
+    }
+
+    startTransition(() => {
+      router.push(`/verify/${normalized}`);
+    });
   }
 
   return (
-    <form className="mt-8 space-y-4" onSubmit={submit}>
-      <label className="block text-sm font-medium" htmlFor="verification-token">
-        Verification identifier
-        <input
-          autoComplete="off"
-          className="mt-2 min-h-12 w-full border border-border bg-background px-3 font-mono text-sm tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-          id="verification-token"
-          maxLength={64}
-          minLength={64}
-          onChange={(event) => setToken(event.target.value)}
-          pattern="[a-f0-9]{64}"
-          required
-          spellCheck={false}
-          value={token}
-        />
+    <form className="mt-8 space-y-4" noValidate onSubmit={submit}>
+      <label
+        className="block text-sm font-medium text-foreground"
+        htmlFor="verification-token"
+      >
+        <span className="flex items-center justify-between gap-2">
+          <span>Verification identifier</span>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {normalized.length} / 64
+          </span>
+        </span>
+        <div className="relative mt-2">
+          <Input
+            aria-invalid={Boolean(error) || undefined}
+            autoComplete="off"
+            className="min-h-12 pr-10 font-mono text-sm tracking-wide"
+            disabled={isPending}
+            id="verification-token"
+            maxLength={64}
+            minLength={64}
+            onChange={(event) => {
+              setToken(event.target.value);
+              if (error) setError("");
+            }}
+            pattern="[a-f0-9]{64}"
+            placeholder="e.g. 9f86d081884c7d659a2feaa0c55ad015..."
+            required
+            spellCheck={false}
+            value={token}
+          />
+          {isValidFormat ? (
+            <CheckCircle2
+              aria-hidden="true"
+              className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-success"
+            />
+          ) : null}
+        </div>
       </label>
+
       <p className="text-xs leading-5 text-muted-foreground">
         Enter the 64-character identifier printed beside the QR code on the
         issued report.
       </p>
-      <button
-        className="inline-flex min-h-11 items-center justify-center bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+
+      {error ? <ErrorMessage>{error}</ErrorMessage> : null}
+
+      <Button
+        loading={isPending}
+        loadingText="Checking report…"
+        size="lg"
         type="submit"
       >
         Verify report
-      </button>
+        <ArrowRight aria-hidden="true" className="size-4" />
+      </Button>
     </form>
   );
 }

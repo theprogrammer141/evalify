@@ -3,6 +3,9 @@ import type { ReactNode } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import Script from "next/script";
 import { cn } from "@/lib/utils";
+import { THEME_INIT_SCRIPT } from "@/lib/theme/theme-script";
+import { ThemeProvider } from "@/components/theme-provider";
+import { MotionProvider } from "@/components/ui/motion";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -32,21 +35,26 @@ export default function MarketingRootLayout({
 }) {
   return (
     <html
-      lang="en"
-      data-type="software"
-      data-radius="soft"
+      className={cn(geistSans.variable, geistMono.variable)}
       data-buttons="tonal"
       data-ground="sand"
       data-motion="live"
+      data-radius="soft"
+      data-type="software"
+      lang="en"
       suppressHydrationWarning
-      className={cn(geistSans.variable, geistMono.variable)}
     >
       <body suppressHydrationWarning>
+        <Script id="evalify-theme-init" strategy="beforeInteractive">
+          {THEME_INIT_SCRIPT}
+        </Script>
         <Script id="landing-motion-entry" strategy="beforeInteractive">
           {`document.documentElement.classList.add("m-enter");
 window.setTimeout(() => document.documentElement.classList.add("m-enter-done"), 700);`}
         </Script>
-        {children}
+        <ThemeProvider>
+          <MotionProvider>{children}</MotionProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

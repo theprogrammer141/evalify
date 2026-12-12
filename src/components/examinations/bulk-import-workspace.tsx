@@ -58,7 +58,7 @@ export type ImportableExamination = {
 type RowFilter = "ALL" | ImportRowStatus;
 
 const fieldClass =
-  "mt-2 min-h-11 w-full border border-border bg-background px-3 text-sm text-foreground outline-none transition focus-visible:border-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
+  "mt-2 min-h-11 w-full rounded-lg border border-input bg-card px-3.5 text-sm text-foreground shadow-2xs outline-none transition-all focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/25";
 
 const WORKFLOW_STAGES = [
   {
@@ -398,31 +398,31 @@ function WorkflowStageRail({ currentStage }: { currentStage: number }) {
   return (
     <ol
       aria-label="Import workflow stages"
-      className="grid border-t border-border pt-6 sm:grid-cols-3 sm:divide-x sm:divide-border"
+      className="grid gap-3 pt-2 sm:grid-cols-3"
     >
       {WORKFLOW_STAGES.map((item, idx) => {
         const stageNum = idx + 1;
         const isActive = currentStage === stageNum;
         const isComplete = currentStage > stageNum;
 
-        let itemTone = "text-muted-foreground";
-        let badgeTone = "border-border bg-surface text-muted-foreground";
+        let cardTone = "border-border/75 bg-card/70 text-muted-foreground";
+        let badgeTone = "border-border bg-surface-muted text-muted-foreground";
         if (isComplete) {
-          itemTone = "text-foreground/80";
-          badgeTone = "border-success/40 bg-success/10 text-success";
+          cardTone = "border-success/30 bg-success-subtle/35 text-foreground";
+          badgeTone = "border-success/40 bg-success-subtle text-success";
         } else if (isActive) {
-          itemTone = "text-foreground";
+          cardTone = "border-primary/40 bg-card text-foreground shadow-2xs";
           badgeTone = "border-primary bg-primary text-primary-foreground";
         }
 
         return (
           <li
-            className={`py-3 sm:px-5 first:sm:pl-0 last:sm:pr-0 ${itemTone}`}
+            className={`rounded-xl border p-4 transition-all ${cardTone}`}
             key={item.step}
           >
             <div className="flex items-center gap-2.5">
               <span
-                className={`inline-flex h-6 min-w-7 items-center justify-center border px-1.5 font-mono text-xs font-semibold tabular-nums ${badgeTone}`}
+                className={`inline-flex h-6 min-w-7 items-center justify-center rounded-md border px-1.5 font-mono text-xs font-semibold tabular-nums ${badgeTone}`}
               >
                 {isComplete ? "OK" : item.step}
               </span>
@@ -461,20 +461,20 @@ function FileStagingZone({
   }
 
   let borderClasses =
-    "border-input bg-background hover:border-foreground/50";
+    "border-input bg-surface-muted/30 hover:border-primary/50 hover:bg-surface-muted/50";
   if (isDragging) {
-    borderClasses = "border-primary bg-primary/5";
+    borderClasses = "border-primary bg-primary-subtle/60 scale-[1.005]";
   } else if (selectedFile) {
-    borderClasses = "border-border bg-muted/25";
+    borderClasses = "border-border bg-surface-muted/45";
   }
 
   return (
     <div>
-      <span className="block text-sm font-medium">
+      <span className="block text-sm font-medium text-foreground">
         Source file (.csv or .json)
       </span>
       <div
-        className={`mt-2 border-2 border-dashed p-6 transition-colors ${borderClasses}`}
+        className={`mt-2 rounded-xl border-2 border-dashed p-6 transition-all ${borderClasses}`}
         onDragLeave={() => onDraggingChange(false)}
         onDragOver={(event) => {
           event.preventDefault();
@@ -495,7 +495,7 @@ function FileStagingZone({
         {selectedFile ? (
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex min-w-0 items-center gap-3.5">
-              <span className="grid size-11 shrink-0 place-items-center border border-border bg-surface text-primary">
+              <span className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-card text-primary shadow-2xs">
                 {selectedFile.name.toLowerCase().endsWith(".json") ? (
                   <FileJson aria-hidden="true" className="size-5" />
                 ) : (
@@ -513,7 +513,7 @@ function FileStagingZone({
             </div>
             <div className="flex items-center gap-2">
               <button
-                className="min-h-10 border border-border bg-surface px-3.5 text-xs font-semibold transition-colors hover:bg-muted"
+                className="min-h-10 rounded-lg border border-border bg-card px-3.5 text-xs font-semibold transition-colors hover:bg-surface-muted"
                 onClick={() => fileInputRef.current?.click()}
                 type="button"
               >
@@ -521,7 +521,7 @@ function FileStagingZone({
               </button>
               <button
                 aria-label="Remove selected file"
-                className="grid size-10 place-items-center border border-border bg-surface text-muted-foreground transition-colors hover:text-foreground"
+                className="grid size-10 place-items-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
                 onClick={() => {
                   if (fileInputRef.current) {
                     fileInputRef.current.value = "";
@@ -536,7 +536,7 @@ function FileStagingZone({
           </div>
         ) : (
           <div className="flex flex-col items-center py-3 text-center">
-            <span className="grid size-11 place-items-center border border-border bg-surface text-muted-foreground">
+            <span className="grid size-11 place-items-center rounded-xl border border-border bg-card text-muted-foreground shadow-2xs">
               <FileUp aria-hidden="true" className="size-5" />
             </span>
             <p className="mt-3 text-sm font-medium text-foreground">
@@ -562,10 +562,10 @@ function FileStagingZone({
 
 function SchemaContractRail({ importType }: { importType: BulkImportType }) {
   return (
-    <aside className="border border-border bg-card p-5 sm:p-6">
+    <aside className="rounded-2xl border border-border bg-card p-5 shadow-2xs sm:p-6">
       <div className="flex items-center justify-between gap-2 border-b border-border pb-4">
         <div>
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-primary">
             File Contract
           </p>
           <h2 className="mt-1 font-heading text-lg font-semibold">
@@ -578,7 +578,7 @@ function SchemaContractRail({ importType }: { importType: BulkImportType }) {
 
       <div className="mt-4 grid grid-cols-2 gap-2.5">
         <a
-          className="inline-flex min-h-10 items-center justify-center gap-2 border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-border bg-surface-muted/50 px-3 text-xs font-semibold text-foreground transition-colors hover:bg-surface-muted"
           href={`/api/v1/examiner/imports/templates?type=${importType}&format=csv`}
         >
           <ArrowDownToLine
@@ -588,7 +588,7 @@ function SchemaContractRail({ importType }: { importType: BulkImportType }) {
           CSV template
         </a>
         <a
-          className="inline-flex min-h-10 items-center justify-center gap-2 border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-border bg-surface-muted/50 px-3 text-xs font-semibold text-foreground transition-colors hover:bg-surface-muted"
           href={`/api/v1/examiner/imports/templates?type=${importType}&format=json`}
         >
           <ArrowDownToLine
@@ -724,7 +724,7 @@ function CommitSuccessBanner({
   return (
     <section
       aria-live="polite"
-      className="border border-success/40 bg-success/5 p-6"
+      className="rounded-2xl border border-success/35 bg-success-subtle p-6 shadow-2xs"
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3.5">
@@ -749,24 +749,24 @@ function CommitSuccessBanner({
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {showExamLink ? (
             <Link
-              className="inline-flex min-h-10 items-center gap-2 border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-muted"
               href={`/examiner/examinations/${result.importJob.examinationId}`}
             >
               Open examination
             </Link>
           ) : (
             <Link
-              className="inline-flex min-h-10 items-center gap-2 border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-muted"
               href="/examiner/questions"
             >
               Open question bank
             </Link>
           )}
           <button
-            className="min-h-10 bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover"
+            className="min-h-10 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition-all hover:bg-primary-hover active:scale-[0.985]"
             onClick={onReset}
             type="button"
           >
@@ -944,15 +944,15 @@ function ValidationPreviewLedger({
   return (
     <section
       aria-labelledby="validation-ledger-heading"
-      className="space-y-6 border border-border bg-card p-5 sm:p-8"
+      className="space-y-6 rounded-2xl border border-border bg-card p-5 shadow-2xs sm:p-8"
     >
       <div className="flex flex-wrap items-start justify-between gap-5">
         <div>
-          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-primary">
             Stage 02 · Server validation preview (not yet saved)
           </p>
           <h2
-            className="mt-1.5 font-heading text-2xl sm:text-3xl"
+            className="mt-1.5 font-heading text-2xl font-semibold sm:text-3xl"
             id="validation-ledger-heading"
           >
             {preview.originalFilename}
@@ -960,14 +960,14 @@ function ValidationPreviewLedger({
           <p className="mt-1.5 text-sm text-muted-foreground">
             {preview.format} · {resolvePreviewTargetLabel(preview)} ·
             Fingerprint{" "}
-            <code className="font-mono text-xs text-foreground">
+            <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
               {preview.payloadHash.slice(0, 12)}
             </code>
           </p>
         </div>
 
         <button
-          className="inline-flex min-h-11 items-center gap-2 bg-primary px-6 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-6 text-sm font-medium text-primary-foreground shadow-xs transition-all hover:bg-primary-hover active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
           disabled={!canConfirmCommit}
           onClick={onOpenConfirm}
           type="button"
@@ -1024,7 +1024,7 @@ function ValidationPreviewLedger({
       </dl>
 
       {preview.canCommit ? (
-        <div className="flex items-start gap-3 border-l-2 border-success bg-success/5 px-4 py-3.5 text-sm">
+        <div className="flex items-start gap-3 rounded-xl border border-success/30 bg-success-subtle px-4 py-3.5 text-sm">
           <CheckCircle2
             aria-hidden="true"
             className="mt-0.5 size-4 shrink-0 text-success"
@@ -1046,14 +1046,14 @@ function ValidationPreviewLedger({
         </div>
       ) : (
         <div
-          className="border-l-2 border-destructive bg-destructive/5 px-4 py-3.5 text-sm"
+          className="rounded-xl border border-destructive/30 bg-destructive-subtle px-4 py-3.5 text-sm"
           role="alert"
         >
           <div className="flex items-center gap-2 font-semibold text-destructive">
             <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
             Import blocked — correct the file and re-upload
           </div>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-foreground/85">
             {preview.blockingReasons.map((reason) => (
               <li key={reason}>{reason}</li>
             ))}
@@ -1070,10 +1070,10 @@ function ValidationPreviewLedger({
           {tabs.map((tab) => (
             <button
               aria-selected={rowFilter === tab.id}
-              className={`min-h-9 border px-3 text-xs font-semibold tabular-nums transition-colors ${
+              className={`min-h-9 rounded-lg border px-3 text-xs font-semibold tabular-nums transition-all ${
                 rowFilter === tab.id
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border bg-background text-muted-foreground hover:text-foreground"
+                  ? "border-foreground bg-foreground text-background shadow-2xs"
+                  : "border-border bg-card text-muted-foreground hover:bg-surface-muted hover:text-foreground"
               }`}
               key={tab.id}
               onClick={() => onRowFilterChange(tab.id)}
@@ -1086,7 +1086,7 @@ function ValidationPreviewLedger({
         </div>
       </div>
 
-      <div className="overflow-x-auto border border-border">
+      <div className="overflow-x-auto rounded-xl border border-border">
         <table className="w-full min-w-[44rem] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-border bg-muted/50 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -1140,7 +1140,7 @@ function ImportHistoryLedger({
   onFilterChange: (nextFilter: string) => void;
 }) {
   let bodyContent = (
-    <div className="overflow-x-auto border border-border bg-card">
+    <div className="overflow-x-auto rounded-2xl border border-border bg-card shadow-2xs">
       <table className="w-full min-w-[52rem] border-collapse text-left text-sm">
         <thead>
           <tr className="border-b border-border bg-muted/50 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -1226,7 +1226,7 @@ function ImportHistoryLedger({
   if (historyError) {
     bodyContent = (
       <div
-        className="border-l-2 border-destructive bg-destructive/5 px-4 py-3 text-sm text-destructive"
+        className="rounded-xl border border-destructive/30 bg-destructive-subtle px-4 py-3.5 text-sm text-destructive"
         role="alert"
       >
         {historyError}
@@ -1234,13 +1234,13 @@ function ImportHistoryLedger({
     );
   } else if (historyLoading) {
     bodyContent = (
-      <div className="border border-border bg-card px-6 py-10 text-center">
+      <div className="rounded-2xl border border-border bg-card px-6 py-10 text-center">
         <Spinner label="Loading examination import history" />
       </div>
     );
   } else if (filteredHistory.length === 0) {
     bodyContent = (
-      <div className="border border-border bg-card px-6 py-10 text-center">
+      <div className="rounded-2xl border border-dashed border-border bg-card/70 px-6 py-10 text-center">
         <p className="text-sm font-medium text-foreground">
           No bulk imports recorded yet
         </p>
@@ -1631,18 +1631,18 @@ function StagingWorkbenchCard({
     previewPending || !selectedFile || (!isQuestions && !examinationId);
 
   return (
-    <div className="border border-border bg-card">
+    <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-2xs">
       <div
         aria-label="Import type"
-        className="grid grid-cols-2 border-b border-border"
+        className="grid grid-cols-2 border-b border-border bg-surface-muted/40"
         role="tablist"
       >
         <button
           aria-selected={isQuestions}
           className={`flex min-h-14 items-center justify-center gap-2.5 border-b-2 px-4 text-sm font-semibold transition-colors ${
             isQuestions
-              ? "border-primary bg-surface text-foreground"
-              : "border-transparent bg-muted/40 text-muted-foreground hover:text-foreground"
+              ? "border-primary bg-card text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
           onClick={() => onSwitchImportType("QUESTIONS")}
           role="tab"
@@ -1655,8 +1655,8 @@ function StagingWorkbenchCard({
           aria-selected={!isQuestions}
           className={`flex min-h-14 items-center justify-center gap-2.5 border-b-2 border-l border-l-border px-4 text-sm font-semibold transition-colors ${
             isQuestions
-              ? "border-b-transparent bg-muted/40 text-muted-foreground hover:text-foreground"
-              : "border-b-primary bg-surface text-foreground"
+              ? "border-b-transparent text-muted-foreground hover:text-foreground"
+              : "border-b-primary bg-card text-foreground"
           }`}
           onClick={() => onSwitchImportType("CANDIDATES")}
           role="tab"
@@ -1669,7 +1669,7 @@ function StagingWorkbenchCard({
 
       <form className="space-y-6 p-5 sm:p-7" onSubmit={onSubmit}>
         {linkedExamWarning ? (
-          <output className="flex items-start gap-3 border-l-2 border-warning bg-warning/10 px-4 py-3 text-sm text-foreground">
+          <output className="flex items-start gap-3 rounded-xl border border-warning/30 bg-warning-subtle px-4 py-3 text-sm text-foreground">
             <AlertTriangle
               aria-hidden="true"
               className="mt-0.5 size-4 shrink-0 text-warning"
@@ -1715,7 +1715,7 @@ function StagingWorkbenchCard({
         </div>
 
         {isQuestions && examinationId ? (
-          <label className="flex items-start gap-3 border border-border bg-muted/30 px-4 py-3 text-sm">
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-surface-muted/40 px-4 py-3 text-sm">
             <input
               checked={assignToExamination}
               className="mt-0.5 size-4 accent-primary"
@@ -1746,7 +1746,7 @@ function StagingWorkbenchCard({
 
         {errorMessage ? (
           <div
-            className="flex items-start gap-3 border-l-2 border-destructive bg-destructive/5 px-4 py-3 text-sm text-destructive"
+            className="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive-subtle px-4 py-3 text-sm text-destructive"
             role="alert"
           >
             <ShieldAlert
@@ -1763,7 +1763,7 @@ function StagingWorkbenchCard({
             database.
           </p>
           <button
-            className="inline-flex min-h-11 items-center gap-2 bg-primary px-6 text-sm font-semibold text-primary-foreground transition hover:-translate-y-px hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-6 text-sm font-medium text-primary-foreground shadow-xs transition-all hover:bg-primary-hover active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
             disabled={submitDisabled}
             type="submit"
           >
@@ -1926,7 +1926,10 @@ export function BulkImportWorkspace({
       unknownCommitOutcome,
       idempotencyKey,
       revisionRef: stagingRevisionRef,
-      setErrorMessage,
+      setErrorMessage: (msg) => {
+        setErrorMessage(msg);
+        if (msg) toast("Validation issue", "error", { description: msg });
+      },
       setLastCommitResult,
       setConfirmOpen,
       setPreviewPending,
@@ -1948,7 +1951,10 @@ export function BulkImportWorkspace({
       duplicatePolicy,
       revisionRef: stagingRevisionRef,
       setCommitPending,
-      setErrorMessage,
+      setErrorMessage: (msg) => {
+        setErrorMessage(msg);
+        if (msg) toast("Validation issue", "error", { description: msg });
+      },
       setConfirmOpen,
       setPreview,
       setRowFilter,
@@ -1967,19 +1973,19 @@ export function BulkImportWorkspace({
       <header className="space-y-8 border-b border-border pb-8">
         <div className="flex flex-wrap items-start justify-between gap-6">
           <div className="max-w-3xl">
-            <p className="text-sm font-medium text-muted-foreground">
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
               Examiner workspace · Data ingestion
             </p>
-            <h1 className="mt-3 font-heading text-4xl tracking-tight sm:text-5xl">
+            <h1 className="mt-2 font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
               Bulk data import
             </h1>
-            <p className="mt-4 text-base leading-7 text-muted-foreground">
+            <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base">
               Stage CSV or JSON files for question-bank preparation or candidate
               enrollment. Every file is validated on the server before anything
               is committed, and invalid files never partially save.
             </p>
           </div>
-          <div className="flex items-center gap-2 border border-border bg-surface px-3.5 py-2 text-xs font-medium text-muted-foreground">
+          <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-muted-foreground shadow-2xs">
             <LockKeyhole aria-hidden="true" className="size-3.5 text-primary" />
             All-or-nothing server transactions
           </div>

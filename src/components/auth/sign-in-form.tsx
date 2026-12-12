@@ -2,11 +2,20 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { LoaderCircle } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ErrorMessage } from "@/components/ui/error-message";
+import { Input, PasswordInput } from "@/components/ui/form-controls";
+import { useToast } from "@/components/feedback-provider";
+import {
+  ApiClientError,
+  apiFetch,
+  resolveApiErrorMessage,
+} from "@/lib/http/client";
 
 export function SignInForm() {
   const router = useRouter();
+  const toast = useToast();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
@@ -16,65 +25,96 @@ export function SignInForm() {
     setPending(true);
 
     const formData = new FormData(event.currentTarget);
+    const email = String(formData.get("email") ?? "").trim();
+    const password = String(formData.get("password") ?? "");
+
+    if (!email || !password) {
+      setError("Enter both your email address and password.");
+      setPending(false);
+      return;
+    }
+
     try {
-      const response = await fetch("/api/v1/auth/sign-in", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: formData.get("email"),
-          password: formData.get("password"),
-        }),
+      const result = await apiFetch<{ redirectTo: string }>(
+        "/api/v1/auth/sign-in",
+        {
+          method: "POST",
+          body: { email, password },
+        },
+      );
+
+      toast("Signed in", "success", {
+        description: "Redirecting to your workspace…",
+        duration: 2800,
       });
-      const result = await response.json();
-
-      if (!response.ok) {
-        setError("Email or password is incorrect.");
-        return;
-      }
-
       router.replace(result.redirectTo);
-    } catch {
-      setError("Unable to sign in right now. Please try again.");
-    } finally {
+    } catch (err) {
+      const message =
+        err instanceof ApiClientError &&
+        (err.status === 401 || err.status === 400 || err.code === "invalid_credentials")
+          ? "Email or password is incorrect."
+          : resolveApiErrorMessage(
+              err,
+              {},
+              "Unable to sign in right now. Please try again.",
+            );
+      setError(message);
+      toast("Sign in failed", "error", { description: message });
       setPending(false);
     }
   }
 
   return (
-    <form className="space-y-5" onSubmit={handleSubmit}>
-      <label className="block space-y-2 text-sm font-medium">
+    <form className="space-y-5" noValidate onSubmit={handleSubmit}>
+      <label className="block space-y-2 text-sm font-medium text-foreground">
         <span>Email address</span>
-        <input
+        <Input
+          aria-invalid={Boolean(error) || undefined}
           autoComplete="email"
-          className="h-12 w-full rounded-md border border-input bg-background px-4 text-base outline-none transition focus:border-ring focus:ring-2 focus:ring-ring/20"
+          className="h-12"
+          disabled={pending}
           name="email"
+          placeholder="you@institution.edu"
           required
           type="email"
         />
       </label>
-      <label className="block space-y-2 text-sm font-medium">
-        <span>Password</span>
-        <input
+
+      <div className="space-y-2">
+        <label
+          className="block text-sm font-medium text-foreground"
+          htmlFor="sign-in-password"
+        >
+          Password
+        </label>
+        <PasswordInput
+          aria-invalid={Boolean(error) || undefined}
           autoComplete="current-password"
-          className="h-12 w-full rounded-md border border-input bg-background px-4 text-base outline-none transition focus:border-ring focus:ring-2 focus:ring-ring/20"
+          className="h-12"
+          disabled={pending}
+          id="sign-in-password"
           name="password"
+          placeholder="Enter your password"
           required
-          type="password"
         />
-      </label>
-      {error && <ErrorMessage>{error}</ErrorMessage>}
-      <button
-        className="flex h-12 w-full items-center justify-center rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-        disabled={pending}
+      </div>
+
+      {error ? (
+        <ErrorMessage onDismiss={() => setError("")} variant="banner">
+          {error}
+        </ErrorMessage>
+      ) : null}
+
+      <Button
+        className="h-12 w-full"
+        loading={pending}
+        loadingText="Signing in…"
+        size="lg"
         type="submit"
       >
-        {pending ? (
-          <>
-            <LoaderCircle aria-hidden="true" className="mr-2 size-4 animate-spin" />
-            Signing in…
-          </>
-        ) : "Sign in"}
-      </button>
+        Sign in
+        <ArrowRight aria-hidden="true" className="size-4" />
+      </Button>
     </form>
   );
 }

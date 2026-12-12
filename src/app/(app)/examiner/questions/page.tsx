@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { Upload } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
 import { QuestionBankManager } from "@/components/examinations/question-bank-manager";
 import { requirePageRole } from "@/lib/auth/authorization";
 import { listQuestionBank } from "@/lib/examinations/service";
@@ -15,23 +17,23 @@ export default async function QuestionBankPage() {
       <div className="space-y-8">
         <header className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-8">
           <div className="max-w-3xl">
-            <p className="text-sm font-medium text-muted-foreground">
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
               Examiner workspace
             </p>
-            <h1 className="mt-3 font-heading text-4xl tracking-tight sm:text-5xl">
+            <h1 className="mt-2 font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
               Question bank
             </h1>
-            <p className="mt-4 text-base leading-7 text-muted-foreground">
+            <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base">
               Create and organize reusable questions. Assigned examinations keep
-              a separate copy of their question wording, options and marks.
+              a separate copy of their question wording, options, and marks.
             </p>
           </div>
-          <Link
-            className="inline-flex min-h-11 items-center border border-border bg-surface px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
-            href="/examiner/imports?type=QUESTIONS"
-          >
-            Bulk import questions
-          </Link>
+          <Button asChild size="lg" variant="outline">
+            <Link href="/examiner/imports?type=QUESTIONS">
+              <Upload aria-hidden="true" className="size-4" />
+              Bulk import questions
+            </Link>
+          </Button>
         </header>
         <QuestionBankManager initialQuestions={questions} />
       </div>

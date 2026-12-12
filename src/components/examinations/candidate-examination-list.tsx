@@ -1,5 +1,8 @@
 import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
 import { AttemptEntry } from "@/components/candidate/attempt-entry";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 
 type CandidateExamination = {
   id: string;
@@ -20,6 +23,12 @@ const stateLabels = {
   completed: "Availability ended",
 } as const;
 
+const stateVariants = {
+  upcoming: "primary",
+  ongoing: "success",
+  completed: "neutral",
+} as const;
+
 function formatSchedule(value: Date | string) {
   return new Intl.DateTimeFormat("en", {
     dateStyle: "long",
@@ -34,66 +43,75 @@ export function CandidateExaminationDetail({
   examination: CandidateExamination;
 }) {
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <Link
-        className="text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
         href="/candidate"
       >
+        <ArrowLeft aria-hidden="true" className="size-4" />
         Back to your examinations
       </Link>
 
-      <article className="border border-border bg-card p-5 sm:p-9">
-        <header className="border-b border-border pb-7">
-          <p className="text-sm font-medium text-muted-foreground">
+      <Card className="p-6 sm:p-9">
+        <header className="border-b border-border pb-6">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
             Assigned examination
           </p>
-          <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
-            <h1 className="max-w-3xl break-words font-heading text-4xl tracking-tight sm:text-5xl">
+          <div className="mt-2.5 flex flex-wrap items-start justify-between gap-4">
+            <h1 className="max-w-3xl break-words font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
               {examination.title}
             </h1>
-            <span className="border border-border px-3 py-2 text-sm font-medium">
+            <Badge
+              dot={examination.availability === "ongoing"}
+              pulse={examination.availability === "ongoing"}
+              variant={stateVariants[examination.availability]}
+            >
               {stateLabels[examination.availability]}
-            </span>
+            </Badge>
           </div>
         </header>
 
-        <dl className="grid gap-x-8 gap-y-6 border-b border-border py-7 sm:grid-cols-2">
-          <div>
-            <dt className="text-sm text-muted-foreground">
+        <dl className="grid gap-4 border-b border-border py-6 sm:grid-cols-2">
+          <div className="rounded-xl border border-border/70 bg-surface-muted/40 p-4">
+            <dt className="text-xs font-medium text-muted-foreground">
               Available from (UTC)
             </dt>
-            <dd className="mt-2 text-base font-medium">
+            <dd className="mt-1.5 text-sm font-semibold text-foreground sm:text-base">
               {formatSchedule(examination.startsAt)}
             </dd>
           </div>
-          <div>
-            <dt className="text-sm text-muted-foreground">
+          <div className="rounded-xl border border-border/70 bg-surface-muted/40 p-4">
+            <dt className="text-xs font-medium text-muted-foreground">
               Available until (UTC)
             </dt>
-            <dd className="mt-2 text-base font-medium">
+            <dd className="mt-1.5 text-sm font-semibold text-foreground sm:text-base">
               {formatSchedule(examination.endsAt)}
             </dd>
           </div>
-          <div>
-            <dt className="text-sm text-muted-foreground">
+          <div className="rounded-xl border border-border/70 bg-surface-muted/40 p-4">
+            <dt className="text-xs font-medium text-muted-foreground">
               Examination duration
             </dt>
-            <dd className="mt-2 text-base font-medium">
+            <dd className="mt-1.5 text-sm font-semibold text-foreground sm:text-base">
               {examination.durationMinutes} minutes
             </dd>
           </div>
-          <div>
-            <dt className="text-sm text-muted-foreground">Question set</dt>
-            <dd className="mt-2 text-base font-medium">
+          <div className="rounded-xl border border-border/70 bg-surface-muted/40 p-4">
+            <dt className="text-xs font-medium text-muted-foreground">
+              Question set
+            </dt>
+            <dd className="mt-1.5 text-sm font-semibold text-foreground sm:text-base">
               {examination.questionCount} questions · {examination.totalMarks}{" "}
               marks
             </dd>
           </div>
         </dl>
 
-        <section className="py-7">
-          <h2 className="font-heading text-2xl">Instructions</h2>
-          <p className="mt-4 whitespace-pre-wrap text-base leading-7">
+        <section className="py-6">
+          <h2 className="font-heading text-xl font-semibold tracking-tight">
+            Instructions
+          </h2>
+          <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-foreground/90 sm:text-base">
             {examination.instructions}
           </p>
         </section>
@@ -102,7 +120,7 @@ export function CandidateExaminationDetail({
           available={examination.availability === "ongoing"}
           examinationId={examination.id}
         />
-      </article>
+      </Card>
     </div>
   );
 }
