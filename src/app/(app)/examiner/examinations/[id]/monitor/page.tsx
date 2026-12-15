@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { z } from "zod";
 import { AppShell } from "@/components/app-shell";
 import { ExaminationMonitoringDashboard } from "@/components/examinations/examination-monitoring-dashboard";
 import { requirePageUser } from "@/lib/auth/authorization";
@@ -15,6 +16,7 @@ export default async function ExaminationMonitoringPage({
   if (user.role !== "EXAMINER" && user.role !== "ADMIN") notFound();
 
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) notFound();
   const initialData = await getMonitoringDashboard(id, {
     userId: user.id,
     isAdmin: user.role === "ADMIN",

@@ -225,7 +225,9 @@ export async function buildPerformanceReportPdf(
       report.title,
       continued
         ? "Candidate performance  /  Continued"
-        : "Examination performance  /  Preview - not officially issued",
+        : verification
+          ? "Examination performance  /  Official verifiable report"
+          : "Examination performance  /  Preview - not officially issued",
       regular,
       bold,
     );

@@ -3,6 +3,7 @@ import {
   and,
   asc,
   eq,
+  inArray,
   lte,
   or,
   sql,
@@ -274,7 +275,12 @@ export async function listCandidateExaminations(candidateId: string) {
         eq(attempts.candidateId, candidateId),
       ),
     )
-    .where(eq(examinationEnrollments.candidateId, candidateId))
+    .where(
+      and(
+        eq(examinationEnrollments.candidateId, candidateId),
+        inArray(examinations.status, ["PUBLISHED", "COMPLETED"]),
+      ),
+    )
     .orderBy(asc(examinations.opensAt));
 
   return {
@@ -725,17 +731,9 @@ export async function finalizeCandidateAttemptForExamination(input: {
   });
 }
 
-export async function finalizeDueAttempts(): Promise<number> {
-  const dueAttempts = await db
-    .select({ id: attempts.id, candidateId: attempts.candidateId })
-    .from(attempts)
-    .where(
-      and(
-        eq(attempts.status, "IN_PROGRESS"),
-        lte(attempts.expiresAt, sql`clock_timestamp()`),
-      ),
-    );
-
+async function finalizeDueAttemptRows(
+  dueAttempts: { id: string; candidateId: string }[],
+): Promise<number> {
   let finalizedCount = 0;
   for (const dueAttempt of dueAttempts) {
     const finalized = await db.transaction(async (transaction) => {
@@ -760,6 +758,55 @@ export async function finalizeDueAttempts(): Promise<number> {
   }
 
   return finalizedCount;
+}
+
+export async function finalizeDueAttempts(): Promise<number> {
+  const dueAttempts = await db
+    .select({ id: attempts.id, candidateId: attempts.candidateId })
+    .from(attempts)
+    .where(
+      and(
+        eq(attempts.status, "IN_PROGRESS"),
+        lte(attempts.expiresAt, sql`clock_timestamp()`),
+      ),
+    );
+
+  return finalizeDueAttemptRows(dueAttempts);
+}
+
+export async function finalizeDueAttemptsForExamination(
+  examinationId: string,
+): Promise<number> {
+  const dueAttempts = await db
+    .select({ id: attempts.id, candidateId: attempts.candidateId })
+    .from(attempts)
+    .where(
+      and(
+        eq(attempts.examinationId, examinationId),
+        eq(attempts.status, "IN_PROGRESS"),
+        lte(attempts.expiresAt, sql`clock_timestamp()`),
+      ),
+    );
+
+  return finalizeDueAttemptRows(dueAttempts);
+}
+
+export async function finalizeDueAttemptsForExaminer(
+  examinerId: string,
+): Promise<number> {
+  const dueAttempts = await db
+    .select({ id: attempts.id, candidateId: attempts.candidateId })
+    .from(attempts)
+    .innerJoin(examinations, eq(attempts.examinationId, examinations.id))
+    .where(
+      and(
+        eq(examinations.examinerId, examinerId),
+        eq(attempts.status, "IN_PROGRESS"),
+        lte(attempts.expiresAt, sql`clock_timestamp()`),
+      ),
+    );
+
+  return finalizeDueAttemptRows(dueAttempts);
 }
 
 export async function getExaminerAttempt(

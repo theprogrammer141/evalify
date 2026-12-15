@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { z } from "zod";
 import { AppShell } from "@/components/app-shell";
 import { AttemptWorkspace } from "@/components/candidate/attempt-workspace";
 import { requirePageRole } from "@/lib/auth/authorization";
@@ -16,6 +17,7 @@ export default async function CandidateAttemptPage({
 }) {
   const user = await requirePageRole("CANDIDATE");
   const { attemptId } = await params;
+  if (!z.uuid().safeParse(attemptId).success) notFound();
   let attempt;
 
   try {

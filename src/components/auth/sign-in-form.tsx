@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,21 @@ export function SignInForm() {
   const toast = useToast();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const shouldResetRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    return () => {
+      // Clear pending/form state when Next.js Activity hides /sign-in after sign-in.
+      if (shouldResetRef.current) {
+        shouldResetRef.current = false;
+        setPending(false);
+        setError("");
+        form?.reset();
+      }
+    };
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -47,6 +62,7 @@ export function SignInForm() {
         description: "Redirecting to your workspace…",
         duration: 2800,
       });
+      shouldResetRef.current = true;
       router.replace(result.redirectTo);
     } catch (err) {
       const message =
@@ -65,7 +81,7 @@ export function SignInForm() {
   }
 
   return (
-    <form className="space-y-5" noValidate onSubmit={handleSubmit}>
+    <form className="space-y-5" noValidate onSubmit={handleSubmit} ref={formRef}>
       <label className="block space-y-2 text-sm font-medium text-foreground">
         <span>Email address</span>
         <Input

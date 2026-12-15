@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { finalizeDueAttemptsForExamination } from "@/lib/attempts/service";
+import { ensureExaminerEvaluations } from "@/lib/evaluations/service";
 import {
   attemptAnswers,
   attempts,
@@ -50,6 +52,7 @@ function readIssuedReportSnapshot(snapshot: unknown) {
 }
 
 export async function listExaminerReports(examinerId: string) {
+  await ensureExaminerEvaluations(examinerId);
   const rows = await db
     .select({
       examinationId: examinations.id,
@@ -170,6 +173,8 @@ export async function getExaminerPerformanceReport(
     .limit(1);
   if (!examination) throw new ReportServiceError("not_found", 404);
 
+  await ensureExaminerEvaluations(examinerId, examinationId);
+
   const rows = await db
     .select({
       candidateEmail: users.email,
@@ -268,6 +273,8 @@ export async function getExaminerQuestionAnalytics(
     )
     .limit(1);
   if (!examination) throw new ReportServiceError("not_found", 404);
+
+  await finalizeDueAttemptsForExamination(examinationId);
 
   const attemptsWithSnapshots = await db
     .select({ id: attempts.id, snapshot: attempts.snapshot })
@@ -710,6 +717,71 @@ export async function listCandidateIssuedReports(candidateId: string) {
       totalMarks: snapshot.totalMarks,
       maximumMarks: snapshot.maximumMarks,
       publishedAt: snapshot.publishedAt,
+    };
+  });
+}
+
+export async function listCandidatePublishedResults(candidateId: string) {
+  const rows = await db
+    .select({
+      attemptId: attempts.id,
+      examinationId: examinations.id,
+      examinationTitle: examinations.title,
+      attemptStatus: attempts.status,
+      completedAt: attempts.finalizedAt,
+      snapshot: attempts.snapshot,
+      totalMarks: evaluations.totalMarks,
+      autoMarks: evaluations.autoMarks,
+      manualMarks: evaluations.manualMarks,
+      publishedAt: evaluations.publishedAt,
+      reportId: issuedReports.id,
+      reportStatus: issuedReports.status,
+      issuedAt: issuedReports.issuedAt,
+      revokedAt: issuedReports.revokedAt,
+      reportSnapshot: issuedReports.reportSnapshot,
+    })
+    .from(evaluations)
+    .innerJoin(attempts, eq(evaluations.attemptId, attempts.id))
+    .innerJoin(examinations, eq(attempts.examinationId, examinations.id))
+    .leftJoin(issuedReports, eq(evaluations.id, issuedReports.evaluationId))
+    .where(
+      and(
+        eq(attempts.candidateId, candidateId),
+        eq(evaluations.status, "FINALIZED"),
+        isNotNull(evaluations.publishedAt),
+      ),
+    )
+    .orderBy(desc(evaluations.publishedAt));
+
+  return rows.map((row) => {
+    const reportSnapshot = row.reportSnapshot
+      ? readIssuedReportSnapshot(row.reportSnapshot)
+      : null;
+    const maximumMarks =
+      reportSnapshot?.maximumMarks ?? readMaximumMarks(row.snapshot);
+    return {
+      attemptId: row.attemptId,
+      examinationId: row.examinationId,
+      examinationTitle:
+        reportSnapshot?.examinationTitle ?? row.examinationTitle,
+      attemptStatus: row.attemptStatus,
+      completedAt: row.completedAt?.toISOString() ?? null,
+      totalMarks: reportSnapshot?.totalMarks ?? row.totalMarks,
+      autoMarks: reportSnapshot?.autoMarks ?? row.autoMarks,
+      manualMarks: reportSnapshot?.manualMarks ?? row.manualMarks,
+      maximumMarks,
+      publishedAt: (
+        row.publishedAt ?? new Date(reportSnapshot?.publishedAt ?? 0)
+      ).toISOString(),
+      issuedReport:
+        row.reportId && row.reportStatus && row.issuedAt
+          ? {
+              id: row.reportId,
+              status: row.reportStatus,
+              issuedAt: row.issuedAt.toISOString(),
+              revokedAt: row.revokedAt?.toISOString() ?? null,
+            }
+          : null,
     };
   });
 }

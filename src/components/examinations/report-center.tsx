@@ -532,9 +532,7 @@ export function ReportCenter({
                           </div>
                           <div>
                             <dt className="text-xs text-muted-foreground">
-                              {question.correctRate === null
-                                ? "Correct rate"
-                                : "Correct"}
+                              Correct (answered)
                             </dt>
                             <dd className="mt-1 font-semibold tabular-nums">
                               {question.correctRate === null

@@ -36,7 +36,10 @@ export async function PUT(request: Request, { params }: RouteContext) {
       id,
     );
     if (!attempt) {
-      return NextResponse.json({ error: "not_found" }, { status: 404 });
+      return NextResponse.json(
+        { error: "not_found" },
+        { status: 404, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     const answer = await saveCandidateAnswer({

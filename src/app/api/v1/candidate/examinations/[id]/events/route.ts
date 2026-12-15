@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { authorizeApi } from "@/lib/auth/authorization";
 import { recordCandidateMonitoringEvent } from "@/lib/monitoring/service";
 import { monitoringEventInputSchema } from "@/lib/monitoring/validation";
@@ -8,6 +9,14 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function POST(request: Request, { params }: RouteContext) {
   const authorization = await authorizeApi("CANDIDATE");
   if (!authorization.authorized) return authorization.response;
+
+  const { id } = await params;
+  if (!z.uuid().safeParse(id).success) {
+    return NextResponse.json(
+      { error: "not_found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } },
+    );
+  }
 
   const parsed = monitoringEventInputSchema.safeParse(
     await request.json().catch(() => null),
@@ -19,7 +28,6 @@ export async function POST(request: Request, { params }: RouteContext) {
     );
   }
 
-  const { id } = await params;
   const result = await recordCandidateMonitoringEvent(
     authorization.user.id,
     id,
