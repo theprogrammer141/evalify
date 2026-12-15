@@ -1,5 +1,7 @@
 export type QuestionType = "SINGLE_CHOICE" | "MULTIPLE_SELECT" | "WRITTEN";
 
+export type QuestionDifficulty = "EASY" | "MEDIUM" | "HARD";
+
 export type QuestionOption = {
   id: string;
   text: string;
@@ -13,6 +15,9 @@ export type AttemptSnapshotQuestion = {
   prompt: string;
   marks: number;
   position: number;
+  canonicalPosition?: number;
+  category?: string;
+  difficulty?: QuestionDifficulty;
   options: QuestionOption[];
   markingRules: MarkingRules;
 };
@@ -30,7 +35,7 @@ export type AttemptAnswerValue =
 
 export type CandidateQuestion = Omit<
   AttemptSnapshotQuestion,
-  "markingRules"
+  "markingRules" | "canonicalPosition" | "category" | "difficulty"
 > & {
   answer: AttemptAnswerValue | null;
   markedForReview: boolean;

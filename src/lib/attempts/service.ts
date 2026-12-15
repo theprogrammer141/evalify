@@ -215,6 +215,9 @@ function makeSnapshotQuestion(input: {
   prompt: string;
   marks: number;
   position: number;
+  canonicalPosition: number;
+  category: string;
+  difficulty: "EASY" | "MEDIUM" | "HARD";
   options: QuestionOption[];
   markingRules: Record<string, unknown>;
 }): AttemptSnapshotQuestion {
@@ -376,6 +379,8 @@ export async function startCandidateAttempt(
         id: questions.id,
         type: questions.type,
         prompt: questions.prompt,
+        category: questions.category,
+        difficulty: questions.difficulty,
         options: questions.options,
         markingRules: questions.markingRules,
         marks: examinationQuestions.marks,
@@ -399,6 +404,7 @@ export async function startCandidateAttempt(
     let snapshotQuestions = assignedQuestions.map((question) =>
       makeSnapshotQuestion({
         ...question,
+        canonicalPosition: question.position,
         options: question.options,
       }),
     );

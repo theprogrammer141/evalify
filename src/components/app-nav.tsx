@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Activity,
   BarChart3,
   BookOpen,
   ClipboardCheck,
@@ -34,6 +35,7 @@ type NavItem = {
     | "exams"
     | "evaluations"
     | "reports"
+    | "analytics"
     | "questions"
     | "imports"
     | "results";
@@ -45,6 +47,7 @@ const iconMap = {
   exams: FileSpreadsheet,
   evaluations: ClipboardCheck,
   reports: BarChart3,
+  analytics: Activity,
   questions: BookOpen,
   imports: Upload,
   results: FileText,
@@ -67,6 +70,7 @@ const workspaceLinks: Record<UserRole, NavItem[]> = {
   EXAMINER: [
     { href: "/examiner", label: "Examinations", exact: true, icon: "exams" },
     { href: "/examiner/evaluations", label: "Evaluation queue", icon: "evaluations" },
+    { href: "/examiner/analytics", label: "Analytics", icon: "analytics" },
     { href: "/examiner/reports", label: "Reports", icon: "reports" },
     { href: "/examiner/questions", label: "Question bank", icon: "questions" },
     { href: "/examiner/imports", label: "Bulk import", icon: "imports" },
@@ -123,21 +127,24 @@ export function AppNav({
   return (
     <header className="sticky top-0 z-40 border-b border-border/80 bg-background/85 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2.5">
           <Link
-            className="inline-flex items-center gap-2.5 rounded-lg py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="inline-flex shrink-0 items-center gap-2.5 rounded-lg py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             href={meta.home}
           >
             <BrandLogo size="sm" />
           </Link>
-          <Badge className="hidden sm:inline-flex" variant={meta.badgeVariant}>
+          <Badge
+            className="hidden sm:inline-flex lg:hidden 2xl:inline-flex"
+            variant={meta.badgeVariant}
+          >
             {meta.label}
           </Badge>
         </div>
 
         <nav
           aria-label="Workspace"
-          className="hidden items-center gap-1 lg:flex"
+          className="hidden min-w-0 items-center gap-0.5 lg:flex"
         >
           {links.map((item) => {
             const active = isActivePath(pathname, item);
@@ -146,7 +153,7 @@ export function AppNav({
               <Link
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "relative inline-flex min-h-9 items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                  "relative inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                   active
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -164,7 +171,7 @@ export function AppNav({
                 <Icon
                   aria-hidden="true"
                   className={cn(
-                    "relative z-10 size-4",
+                    "relative z-10 size-4 shrink-0",
                     active ? "text-primary" : "text-muted-foreground",
                   )}
                 />
@@ -174,19 +181,20 @@ export function AppNav({
           })}
         </nav>
 
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
           <ThemeSwitcher className="hidden sm:inline-flex" variant="segmented" />
           <ThemeSwitcher className="sm:hidden" variant="compact" />
 
-          <div className="hidden items-center gap-2.5 border-l border-border pl-3 sm:flex">
+          <div className="hidden items-center gap-2 border-l border-border pl-2.5 sm:flex">
             <span
               aria-hidden="true"
-              className="inline-flex size-8 items-center justify-center rounded-full border border-border bg-card text-xs font-semibold text-foreground"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-card text-xs font-semibold text-foreground"
+              title={email}
             >
               {initials}
             </span>
             <span
-              className="hidden max-w-44 truncate text-sm text-muted-foreground xl:inline"
+              className="hidden max-w-40 truncate text-sm text-muted-foreground 2xl:inline"
               title={email}
             >
               {email}
