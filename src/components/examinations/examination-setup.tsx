@@ -316,7 +316,27 @@ export function ExaminationContents({
       marksInput: String(question.marks),
     })),
   );
+  const [prevQuestionsProp, setPrevQuestionsProp] = useState(
+    examination.questions,
+  );
+  if (examination.questions !== prevQuestionsProp) {
+    setPrevQuestionsProp(examination.questions);
+    setAssignments(
+      examination.questions.map((question) => ({
+        ...question,
+        marksInput: String(question.marks),
+      })),
+    );
+  }
+
   const [candidates, setCandidates] = useState(examination.candidates);
+  const [prevCandidatesProp, setPrevCandidatesProp] = useState(
+    examination.candidates,
+  );
+  if (examination.candidates !== prevCandidatesProp) {
+    setPrevCandidatesProp(examination.candidates);
+    setCandidates(examination.candidates);
+  }
   const [selectedQuestion, setSelectedQuestion] = useState("");
   const [candidateSearch, setCandidateSearch] = useState("");
   const [candidateMatches, setCandidateMatches] = useState<CandidateMatch[]>(
@@ -735,7 +755,10 @@ export function ExaminationContents({
                           setRemovalPrompt({
                             type: "question",
                             id: question.id,
-                            label: question.prompt.slice(0, 100),
+                            label: (question.prompt ?? "Assigned question").slice(
+                              0,
+                              100,
+                            ),
                           })
                         }
                         size="icon-sm"

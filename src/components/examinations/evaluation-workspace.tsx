@@ -258,7 +258,7 @@ export function EvaluationWorkspace({
       );
       setEvaluation(result.evaluation);
       toast(
-        "Result published. The candidate can now receive an official report.",
+        "Result published. The candidate can now view their published result, and you can issue an official PDF report.",
         "success",
       );
     } catch (err) {
@@ -654,6 +654,11 @@ export function EvaluationWorkspace({
                 : "All questions are scored and ready to finalize."}
         </div>
         <div className="flex flex-col gap-2.5 sm:flex-row">
+          {isPublished ? (
+            <Button asChild variant="outline">
+              <Link href="/examiner/reports">Open reports &amp; issue PDF</Link>
+            </Button>
+          ) : null}
           {isFinalized && !isPublished ? (
             <Button
               disabled={publishing}

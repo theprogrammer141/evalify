@@ -4,8 +4,10 @@ import {
   desc,
   eq,
   inArray,
+  sql,
 } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { finalizeDueAttemptsForExaminer } from "@/lib/attempts/service";
 import {
   attempts,
   attemptAnswers,
@@ -76,7 +78,31 @@ async function createEvaluationIfNeeded(
       )
       .limit(1);
     if (!access) throw new EvaluationServiceError("not_found", 404);
-    if (attempt.status === "IN_PROGRESS") {
+    let currentAttempt = attempt;
+    if (currentAttempt.status === "IN_PROGRESS") {
+      const [clock] = await transaction
+        .select({
+          now: sql<Date>`clock_timestamp()`.mapWith(examinations.opensAt),
+        })
+        .from(examinations)
+        .where(eq(examinations.id, currentAttempt.examinationId))
+        .limit(1);
+      const now = clock?.now ?? new Date();
+      if (currentAttempt.expiresAt <= now) {
+        const [expired] = await transaction
+          .update(attempts)
+          .set({ status: "EXPIRED", finalizedAt: now })
+          .where(
+            and(
+              eq(attempts.id, currentAttempt.id),
+              eq(attempts.status, "IN_PROGRESS"),
+            ),
+          )
+          .returning();
+        if (expired) currentAttempt = expired;
+      }
+    }
+    if (currentAttempt.status === "IN_PROGRESS") {
       throw new EvaluationServiceError("attempt_not_submitted", 409);
     }
 
@@ -170,26 +196,37 @@ async function updateEvaluationTotals(
   return { ...totals, status };
 }
 
-export async function listExaminerEvaluations(examinerId: string) {
+export async function ensureExaminerEvaluations(
+  examinerId: string,
+  examinationId?: string,
+): Promise<number> {
+  await finalizeDueAttemptsForExaminer(examinerId);
+  const predicates = [
+    eq(examinations.examinerId, examinerId),
+    inArray(attempts.status, ["SUBMITTED", "EXPIRED"]),
+  ];
+  if (examinationId) {
+    predicates.push(eq(attempts.examinationId, examinationId));
+  }
   const submittedAttempts = await db
     .select({
       id: attempts.id,
     })
     .from(attempts)
     .innerJoin(examinations, eq(attempts.examinationId, examinations.id))
-    .where(
-      and(
-        eq(examinations.examinerId, examinerId),
-        inArray(attempts.status, ["SUBMITTED", "EXPIRED"]),
-      ),
-    )
+    .where(and(...predicates))
     .orderBy(asc(attempts.finalizedAt));
 
   for (const attempt of submittedAttempts) {
     await createEvaluationIfNeeded(examinerId, attempt.id);
   }
+  return submittedAttempts.length;
+}
 
-  if (submittedAttempts.length === 0) return [];
+export async function listExaminerEvaluations(examinerId: string) {
+  const count = await ensureExaminerEvaluations(examinerId);
+
+  if (count === 0) return [];
 
   return db.transaction(async (transaction) => {
     const lockedEvaluations = await transaction

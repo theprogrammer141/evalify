@@ -740,8 +740,10 @@ function validateQuestionTypeField(
   rawType: unknown,
   errors: ImportFieldError[],
 ): { validType: ValidQuestionType | null; normalizedType: string } {
-  const normalizedType =
+  const rawNormalized =
     typeof rawType === "string" ? rawType.trim().toUpperCase() : "";
+  const normalizedType =
+    rawNormalized === "WRITTEN" ? "WRITTEN_RESPONSE" : rawNormalized;
   const validType: ValidQuestionType | null =
     normalizedType === "SINGLE_CHOICE" ||
     normalizedType === "MULTIPLE_SELECT" ||

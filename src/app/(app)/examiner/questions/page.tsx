@@ -24,8 +24,9 @@ export default async function QuestionBankPage() {
               Question bank
             </h1>
             <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base">
-              Create and organize reusable questions. Assigned examinations keep
-              a separate copy of their question wording, options, and marks.
+              Create and organize reusable questions. Attempts already started
+              keep an immutable snapshot of wording, options, and marks; bank
+              edits apply to future attempts.
             </p>
           </div>
           <Button asChild size="lg" variant="outline">

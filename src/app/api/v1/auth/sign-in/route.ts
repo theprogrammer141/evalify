@@ -12,6 +12,9 @@ import { findAccountForSignIn } from "@/lib/auth/accounts";
 import { roleHome } from "@/lib/auth/authorization";
 import { isValidBcryptPassword, signInSchema } from "@/lib/auth/validation";
 
+const DUMMY_PASSWORD_HASH =
+  "$2b$12$C6UzMDM.H6dfI/f/IKxGhu5u5X9i9g/8V3.l.eW2e1fH2m1.eG2yS";
+
 export async function POST(request: Request) {
   const parsed = signInSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success || !isValidBcryptPassword(parsed.data.password)) {
@@ -22,7 +25,11 @@ export async function POST(request: Request) {
   }
 
   const account = await findAccountForSignIn(parsed.data.email);
-  if (!account || !(await bcrypt.compare(parsed.data.password, account.passwordHash))) {
+  const passwordValid = await bcrypt.compare(
+    parsed.data.password,
+    account?.passwordHash ?? DUMMY_PASSWORD_HASH,
+  );
+  if (!account || !passwordValid) {
     return NextResponse.json(
       { error: "invalid_credentials" },
       { status: 401 },

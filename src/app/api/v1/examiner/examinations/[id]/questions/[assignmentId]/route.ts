@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { authorizeApi } from "@/lib/auth/authorization";
 import { removeQuestionFromExamination } from "@/lib/examinations/service";
 
@@ -11,6 +12,15 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
   if (!authorization.authorized) return authorization.response;
 
   const { id, assignmentId } = await params;
+  if (
+    !z.uuid().safeParse(id).success ||
+    !z.uuid().safeParse(assignmentId).success
+  ) {
+    return NextResponse.json(
+      { error: "not_found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   const result = await removeQuestionFromExamination(
     authorization.user.id,
     id,

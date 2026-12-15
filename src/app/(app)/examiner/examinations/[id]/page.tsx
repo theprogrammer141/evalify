@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Activity, ArrowLeft, Radio, Upload } from "lucide-react";
+import { Activity, ArrowLeft, FlaskConical, Radio, Upload } from "lucide-react";
+import { z } from "zod";
 import { AppShell } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,6 +36,7 @@ const stateVariants = {
 export default async function ExaminationPage({ params }: PageProps) {
   const user = await requirePageRole("EXAMINER");
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) notFound();
   const [examination, questionBank] = await Promise.all([
     getExaminerExamination(user.id, id),
     listQuestionBank(user.id),
@@ -100,13 +102,23 @@ export default async function ExaminationPage({ params }: PageProps) {
             </div>
           </div>
 
-          {examination.status !== "DRAFT" || isMutableForImports ? (
+          {examination.status !== "DRAFT" ||
+          isMutableForImports ||
+          examination.questionCount > 0 ? (
             <div className="mt-6 flex flex-wrap items-center gap-2.5">
               {examination.status === "PUBLISHED" ? (
                 <Button asChild>
                   <Link href={`/examiner/examinations/${examination.id}/monitor`}>
                     <Radio aria-hidden="true" className="size-4" />
                     Open monitoring
+                  </Link>
+                </Button>
+              ) : null}
+              {examination.questionCount > 0 ? (
+                <Button asChild variant="outline">
+                  <Link href={`/examiner/examinations/${examination.id}/sandbox`}>
+                    <FlaskConical aria-hidden="true" className="size-4" />
+                    Preview in sandbox
                   </Link>
                 </Button>
               ) : null}

@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { z } from "zod";
 import { AppShell } from "@/components/app-shell";
 import { CandidateExaminationDetail } from "@/components/examinations/candidate-examination-list";
 import { requirePageRole } from "@/lib/auth/authorization";
@@ -13,6 +14,7 @@ export default async function CandidateExaminationPage({
 }: PageProps) {
   const user = await requirePageRole("CANDIDATE");
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) notFound();
   const examination = await getCandidateExamination(user.id, id);
   if (!examination) notFound();
 

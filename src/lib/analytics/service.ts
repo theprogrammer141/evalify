@@ -11,6 +11,10 @@ import {
   questions,
 } from "@/lib/db/schema";
 import { attemptSnapshotSchema } from "@/lib/attempts/validation";
+import {
+  finalizeDueAttemptsForExamination,
+  finalizeDueAttemptsForExaminer,
+} from "@/lib/attempts/service";
 import type { QuestionType } from "@/lib/attempts/types";
 import { aggregateExaminationQuestionAnalytics } from "@/lib/analytics/calculator";
 import {
@@ -43,6 +47,7 @@ function normalizeQuestionType(
 export async function listExaminerAnalyticsExaminations(
   examinerId: string,
 ): Promise<ExaminerAnalyticsExaminationSummary[]> {
+  await finalizeDueAttemptsForExaminer(examinerId);
   const examRows = await db
     .select({
       id: examinations.id,
@@ -140,6 +145,8 @@ async function computeExaminationAnalytics(
   if (!examination) {
     throw new AnalyticsServiceError("not_found", 404);
   }
+
+  await finalizeDueAttemptsForExamination(examinationId);
 
   const [
     enrollmentCountRow,
