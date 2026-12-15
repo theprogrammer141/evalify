@@ -16,6 +16,9 @@ export const attemptSnapshotQuestionSchema = z.object({
   prompt: z.string().min(1).max(20_000),
   marks: z.number().int().positive(),
   position: z.number().int().nonnegative(),
+  canonicalPosition: z.number().int().nonnegative().optional(),
+  category: z.string().max(120).optional(),
+  difficulty: z.enum(["EASY", "MEDIUM", "HARD"]).optional(),
   options: z.array(optionSchema),
   markingRules: z.record(z.string(), z.unknown()),
 }).strict();

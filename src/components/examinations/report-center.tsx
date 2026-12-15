@@ -470,16 +470,27 @@ export function ReportCenter({
             aria-labelledby="question-analytics-title"
             className="space-y-5"
           >
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h2
                 className="font-heading text-2xl font-semibold tracking-tight"
                 id="question-analytics-title"
               >
                 Question response data
               </h2>
-              <Badge variant="outline">
-                {questionAnalytics?.questions.length ?? 0} questions
-              </Badge>
+              <div className="flex items-center gap-2.5">
+                <Badge variant="outline">
+                  {questionAnalytics?.questions.length ?? 0} questions
+                </Badge>
+                {selectedExaminationId ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link
+                      href={`/examiner/analytics?examinationId=${selectedExaminationId}`}
+                    >
+                      Open question analytics
+                    </Link>
+                  </Button>
+                ) : null}
+              </div>
             </div>
             {questionAnalytics?.questions.length ? (
               <div className="space-y-4">

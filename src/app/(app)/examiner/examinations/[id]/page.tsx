@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Radio, Upload } from "lucide-react";
+import { Activity, ArrowLeft, Radio, Upload } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -100,13 +100,23 @@ export default async function ExaminationPage({ params }: PageProps) {
             </div>
           </div>
 
-          {examination.status === "PUBLISHED" || isMutableForImports ? (
+          {examination.status !== "DRAFT" || isMutableForImports ? (
             <div className="mt-6 flex flex-wrap items-center gap-2.5">
               {examination.status === "PUBLISHED" ? (
                 <Button asChild>
                   <Link href={`/examiner/examinations/${examination.id}/monitor`}>
                     <Radio aria-hidden="true" className="size-4" />
                     Open monitoring
+                  </Link>
+                </Button>
+              ) : null}
+              {examination.status !== "DRAFT" ? (
+                <Button asChild variant="outline">
+                  <Link
+                    href={`/examiner/analytics?examinationId=${examination.id}`}
+                  >
+                    <Activity aria-hidden="true" className="size-4" />
+                    Question analytics
                   </Link>
                 </Button>
               ) : null}
