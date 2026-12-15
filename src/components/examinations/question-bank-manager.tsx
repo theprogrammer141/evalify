@@ -250,9 +250,9 @@ export function QuestionBankManager({
             {editingId ? "Edit question" : "Create a question"}
           </CardTitle>
           <CardDescription>
-            Each question is validated for its answer type. Examination copies
-            keep their own wording, options, and marks when this bank entry is
-            changed.
+            Each question is validated for its answer type. Active and submitted
+            attempts retain their immutable starting snapshot when a bank entry
+            is edited.
           </CardDescription>
         </CardHeader>
 

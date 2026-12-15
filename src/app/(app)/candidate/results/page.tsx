@@ -1,5 +1,12 @@
 import Link from "next/link";
-import { ArrowDownToLine, ArrowLeft, Award, FileText } from "lucide-react";
+import {
+  ArrowDownToLine,
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  Clock3,
+  FileText,
+} from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,7 +18,7 @@ import {
   StaggerItem,
 } from "@/components/ui/motion";
 import { requirePageRole } from "@/lib/auth/authorization";
-import { listCandidateIssuedReports } from "@/lib/reports/service";
+import { listCandidatePublishedResults } from "@/lib/reports/service";
 
 export const instant = false;
 
@@ -25,7 +32,7 @@ function formatDate(value: string) {
 
 export default async function CandidateResultsPage() {
   const user = await requirePageRole("CANDIDATE");
-  const reports = await listCandidateIssuedReports(user.id);
+  const results = await listCandidatePublishedResults(user.id);
 
   return (
     <AppShell user={user}>
@@ -35,40 +42,38 @@ export default async function CandidateResultsPage() {
             Candidate workspace
           </p>
           <h1 className="mt-2 font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
-            Your result reports
+            Your published results &amp; reports
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
-            Download official, QR-verifiable PDF reports issued for your
-            published examination results.
+            View results released by your examiner and download official,
+            QR-verifiable PDF reports once issued.
           </p>
         </header>
 
-        {reports.length ? (
+        {results.length ? (
           <StaggerGroup className="space-y-3">
-            {reports.map((report) => {
+            {results.map((result) => {
               const pct =
-                report.maximumMarks > 0
-                  ? Math.round((report.totalMarks / report.maximumMarks) * 100)
+                result.maximumMarks > 0
+                  ? Math.round((result.totalMarks / result.maximumMarks) * 100)
                   : 0;
               return (
-                <StaggerItem key={report.id}>
+                <StaggerItem key={result.attemptId}>
                   <Card className="grid gap-5 p-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:px-6">
                     <div className="min-w-0 space-y-2.5">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <h2 className="break-words font-heading text-lg font-semibold text-foreground sm:text-xl">
-                          {report.examinationTitle}
+                          {result.examinationTitle}
                         </h2>
-                        <Badge
-                          variant={
-                            report.status === "VALID"
-                              ? "success"
-                              : "destructive"
-                          }
-                        >
-                          {report.status === "VALID"
-                            ? "Official report"
-                            : "Report revoked"}
+                        <Badge variant="success">
+                          <CheckCircle2 aria-hidden="true" className="size-3.5" />
+                          Published result
                         </Badge>
+                        {result.issuedReport?.status === "VALID" ? (
+                          <Badge variant="primary">Official PDF ready</Badge>
+                        ) : result.issuedReport?.status === "REVOKED" ? (
+                          <Badge variant="destructive">Report revoked</Badge>
+                        ) : null}
                       </div>
 
                       <div className="max-w-md space-y-1.5">
@@ -78,8 +83,8 @@ export default async function CandidateResultsPage() {
                               aria-hidden="true"
                               className="size-4 text-primary"
                             />
-                            Published result: {report.totalMarks} /{" "}
-                            {report.maximumMarks} marks
+                            Score: {result.totalMarks} / {result.maximumMarks}{" "}
+                            marks
                           </span>
                           <span className="font-mono text-xs font-semibold tabular-nums text-muted-foreground">
                             {pct}%
@@ -88,19 +93,34 @@ export default async function CandidateResultsPage() {
                         <AnimatedProgressBar
                           className="h-2"
                           label={`Score ${pct}%`}
-                          max={Math.max(1, report.maximumMarks)}
-                          value={report.totalMarks}
+                          max={Math.max(1, result.maximumMarks)}
+                          value={result.totalMarks}
                         />
+                        <p className="text-xs text-muted-foreground">
+                          Objective: {result.autoMarks} marks · Manual written:{" "}
+                          {result.manualMarks} marks
+                        </p>
                       </div>
 
-                      <p className="text-xs text-muted-foreground">
-                        Issued {formatDate(report.issuedAt)} UTC
-                      </p>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock3 aria-hidden="true" className="size-3.5" />
+                          Published {formatDate(result.publishedAt)} UTC
+                        </span>
+                        {result.issuedReport ? (
+                          <span>
+                            Report issued{" "}
+                            {formatDate(result.issuedReport.issuedAt)} UTC
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
 
-                    {report.status === "VALID" ? (
+                    {result.issuedReport?.status === "VALID" ? (
                       <Button asChild size="lg">
-                        <a href={`/api/v1/candidate/reports/${report.id}/pdf`}>
+                        <a
+                          href={`/api/v1/candidate/reports/${result.issuedReport.id}/pdf`}
+                        >
                           <ArrowDownToLine
                             aria-hidden="true"
                             className="size-4"
@@ -108,8 +128,12 @@ export default async function CandidateResultsPage() {
                           Download result PDF
                         </a>
                       </Button>
-                    ) : (
+                    ) : result.issuedReport?.status === "REVOKED" ? (
                       <Badge variant="destructive">Report revoked</Badge>
+                    ) : (
+                      <span className="rounded-lg border border-border bg-surface-muted/50 px-3.5 py-2 text-xs font-medium text-muted-foreground">
+                        PDF report pending issuance
+                      </span>
                     )}
                   </Card>
                 </StaggerItem>
@@ -126,9 +150,9 @@ export default async function CandidateResultsPage() {
                 </Link>
               </Button>
             }
-            description="Official reports appear here after an examiner publishes your result and issues its report."
+            description="Your results appear here after an examiner finishes grading and explicitly publishes them."
             icon={FileText}
-            title="No reports issued yet"
+            title="No published results yet"
           />
         )}
       </section>

@@ -18,13 +18,13 @@ export const metadata: Metadata = {
     title: pageTitle,
     description: pageDescription,
     type: "website",
-    images: ["/share.jpg"],
+    images: ["/evalify-mark.png"],
   },
   twitter: {
     card: "summary_large_image",
     title: pageTitle,
     description: pageDescription,
-    images: ["/share.jpg"],
+    images: ["/evalify-mark.png"],
   },
   other: {
     "page-type": "software",

@@ -77,7 +77,7 @@ const workspaceLinks: Record<UserRole, NavItem[]> = {
   ],
   CANDIDATE: [
     { href: "/candidate", label: "Your examinations", exact: true, icon: "exams" },
-    { href: "/candidate/results", label: "Result reports", icon: "results" },
+    { href: "/candidate/results", label: "Results & reports", icon: "results" },
   ],
 };
 
@@ -98,6 +98,12 @@ function isActivePath(pathname: string, item: NavItem): boolean {
       return true;
     }
     return false;
+  }
+  if (
+    item.href === "/admin/examinations" &&
+    /^\/examiner\/examinations\/[^/]+\/monitor(\/|$)/.test(pathname)
+  ) {
+    return true;
   }
   return pathname === item.href || pathname.startsWith(`${item.href}/`);
 }

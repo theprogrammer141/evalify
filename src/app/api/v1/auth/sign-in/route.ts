@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -12,6 +13,15 @@ import { findAccountForSignIn } from "@/lib/auth/accounts";
 import { roleHome } from "@/lib/auth/authorization";
 import { isValidBcryptPassword, signInSchema } from "@/lib/auth/validation";
 
+let dummyHashPromise: Promise<string> | null = null;
+
+function getDummyPasswordHash(): Promise<string> {
+  if (!dummyHashPromise) {
+    dummyHashPromise = bcrypt.hash(randomBytes(24).toString("hex"), 12);
+  }
+  return dummyHashPromise;
+}
+
 export async function POST(request: Request) {
   const parsed = signInSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success || !isValidBcryptPassword(parsed.data.password)) {
@@ -22,7 +32,12 @@ export async function POST(request: Request) {
   }
 
   const account = await findAccountForSignIn(parsed.data.email);
-  if (!account || !(await bcrypt.compare(parsed.data.password, account.passwordHash))) {
+  const hashToCompare = account?.passwordHash ?? (await getDummyPasswordHash());
+  const passwordValid = await bcrypt.compare(
+    parsed.data.password,
+    hashToCompare,
+  );
+  if (!account || !passwordValid) {
     return NextResponse.json(
       { error: "invalid_credentials" },
       { status: 401 },

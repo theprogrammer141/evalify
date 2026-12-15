@@ -24,7 +24,10 @@ export async function POST(_request: Request, { params }: RouteContext) {
       receivedAt,
     });
     if (!attempt) {
-      return NextResponse.json({ error: "not_found" }, { status: 404 });
+      return NextResponse.json(
+        { error: "not_found" },
+        { status: 404, headers: { "Cache-Control": "no-store" } },
+      );
     }
     return NextResponse.json(
       { attempt },

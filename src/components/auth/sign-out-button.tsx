@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -8,7 +7,6 @@ import { useToast } from "@/components/feedback-provider";
 import { apiFetch, resolveApiErrorMessage } from "@/lib/http/client";
 
 export function SignOutButton() {
-  const router = useRouter();
   const [pending, setPending] = useState(false);
   const toast = useToast();
 
@@ -19,8 +17,8 @@ export function SignOutButton() {
       toast("Signed out", "info", {
         description: "Your session has been closed securely.",
       });
-      router.replace("/sign-in");
-      router.refresh();
+      // Full navigation clears Next.js Cache Components Activity state and router cache on logout.
+      window.location.replace("/sign-in");
     } catch (error) {
       toast("Sign out failed", "error", {
         description: resolveApiErrorMessage(

@@ -25,6 +25,7 @@ import type {
   PerformanceReportSnapshot,
 } from "@/lib/reports/validation";
 import type { BulkImportJobSummary } from "@/lib/imports/types";
+import type { SandboxAnswersMap } from "@/lib/sandbox/types";
 
 export const userRole = pgEnum("user_role", [
   "ADMIN",
@@ -770,6 +771,60 @@ export const bulkImportJobs = pgTable(
     check(
       "bulk_import_jobs_summary_object",
       sql`jsonb_typeof(${table.summary}) = 'object'`,
+    ),
+  ],
+);
+
+export const sandboxAttempts = pgTable(
+  "sandbox_attempts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    examinationId: uuid("examination_id")
+      .notNull()
+      .references(() => examinations.id, { onDelete: "cascade" }),
+    examinerId: uuid("examiner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: attemptStatus("status").notNull().default("IN_PROGRESS"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    snapshot: jsonb("snapshot").$type<AttemptSnapshot>().notNull(),
+    answers: jsonb("answers")
+      .$type<SandboxAnswersMap>()
+      .notNull()
+      .default({}),
+    finalizedAt: timestamp("finalized_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("sandbox_attempts_examination_examiner_unique").on(
+      table.examinationId,
+      table.examinerId,
+    ),
+    index("sandbox_attempts_examiner_idx").on(table.examinerId, table.updatedAt),
+    check(
+      "sandbox_attempts_deadline_valid",
+      sql`${table.expiresAt} > ${table.startedAt}`,
+    ),
+    check(
+      "sandbox_attempts_snapshot_object",
+      sql`jsonb_typeof(${table.snapshot}) = 'object'`,
+    ),
+    check(
+      "sandbox_attempts_answers_object",
+      sql`jsonb_typeof(${table.answers}) = 'object'`,
+    ),
+    check(
+      "sandbox_attempts_finalization_consistent",
+      sql`(
+        (${table.status} = 'IN_PROGRESS' and ${table.finalizedAt} is null) or
+        (${table.status} in ('SUBMITTED', 'EXPIRED') and ${table.finalizedAt} is not null)
+      )`,
     ),
   ],
 );

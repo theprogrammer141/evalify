@@ -4,9 +4,11 @@ import {
   desc,
   eq,
   inArray,
+  ne,
   sql,
 } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { finalizeDueAttemptsForExamination } from "@/lib/attempts/service";
 import {
   announcementReads,
   attemptAnswers,
@@ -34,7 +36,9 @@ async function findAccessibleExamination(
   authorization: Authorization,
 ) {
   const conditions = [eq(examinations.id, examinationId)];
-  if (!authorization.isAdmin) {
+  if (authorization.isAdmin) {
+    conditions.push(ne(examinations.status, "DRAFT"));
+  } else {
     conditions.push(eq(examinations.examinerId, authorization.userId));
   }
   const [examination] = await db
@@ -54,6 +58,8 @@ export async function getMonitoringDashboard(
     authorization,
   );
   if (!examination) return null;
+
+  await finalizeDueAttemptsForExamination(examinationId);
 
   const [clock] = await db
     .select({
@@ -360,6 +366,10 @@ export async function markCandidateAnnouncementRead(
     .select({ id: examinationAnnouncements.id })
     .from(examinationAnnouncements)
     .innerJoin(
+      examinations,
+      eq(examinationAnnouncements.examinationId, examinations.id),
+    )
+    .innerJoin(
       examinationEnrollments,
       eq(
         examinationAnnouncements.examinationId,
@@ -371,6 +381,7 @@ export async function markCandidateAnnouncementRead(
         eq(examinationAnnouncements.id, announcementId),
         eq(examinationAnnouncements.examinationId, examinationId),
         eq(examinationEnrollments.candidateId, candidateId),
+        eq(examinations.status, "PUBLISHED"),
       ),
     )
     .limit(1);

@@ -250,7 +250,7 @@ export async function updateExamination(
       .limit(1);
 
     if (!current) return { status: "not_found" as const };
-    if (current.closesAt <= new Date())
+    if (current.status === "COMPLETED" || current.closesAt <= new Date())
       return { status: "completed" as const };
 
     const merged = examinationSchema.safeParse({
@@ -304,6 +304,12 @@ export async function publishExamination(
       .limit(1);
 
     if (!examination) return { status: "not_found" as const };
+    if (examination.status === "COMPLETED") {
+      return {
+        status: "invalid" as const,
+        issues: ["A completed examination cannot be published."],
+      };
+    }
     if (examination.status === "PUBLISHED") {
       return { status: "already_published" as const, examination };
     }
@@ -395,6 +401,7 @@ export async function addQuestionToExamination(
       .select({
         id: examinations.id,
         endsAt: examinations.closesAt,
+        status: examinations.status,
       })
       .from(examinations)
       .where(
@@ -407,7 +414,7 @@ export async function addQuestionToExamination(
       .limit(1);
 
     if (!examination) return { status: "not_found" as const };
-    if (examination.endsAt <= new Date())
+    if (examination.status === "COMPLETED" || examination.endsAt <= new Date())
       return { status: "completed" as const };
 
     const [question] = await transaction
@@ -465,7 +472,16 @@ export async function addQuestionToExamination(
       })
       .where(eq(examinations.id, examinationId));
 
-    return { status: "added" as const, question: assigned };
+    return {
+      status: "added" as const,
+      question: {
+        ...toBankQuestion(question),
+        id: assigned.id,
+        sourceQuestionId: question.id,
+        position: assigned.position,
+        marks: assigned.marks,
+      },
+    };
   });
 }
 
@@ -479,6 +495,7 @@ export async function updateExaminationQuestions(
       .select({
         id: examinations.id,
         endsAt: examinations.closesAt,
+        status: examinations.status,
       })
       .from(examinations)
       .where(
@@ -491,7 +508,7 @@ export async function updateExaminationQuestions(
       .limit(1);
 
     if (!examination) return { status: "not_found" as const };
-    if (examination.endsAt <= new Date())
+    if (examination.status === "COMPLETED" || examination.endsAt <= new Date())
       return { status: "completed" as const };
 
     const assigned = await transaction
@@ -580,7 +597,7 @@ export async function removeQuestionFromExamination(
       .limit(1);
 
     if (!examination) return { status: "not_found" as const };
-    if (examination.endsAt <= new Date())
+    if (examination.status === "COMPLETED" || examination.endsAt <= new Date())
       return { status: "completed" as const };
 
     if (examination.status === "PUBLISHED") {
@@ -645,11 +662,12 @@ export async function removeQuestionFromExamination(
 export async function searchCandidates(search: string) {
   const query = search.trim();
   if (query.length < 2) return [];
+  const escapedQuery = query.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
 
   return db
     .select({ id: users.id, email: users.email })
     .from(users)
-    .where(and(eq(users.role, "CANDIDATE"), ilike(users.email, `%${query}%`)))
+    .where(and(eq(users.role, "CANDIDATE"), ilike(users.email, `%${escapedQuery}%`)))
     .orderBy(asc(users.email))
     .limit(20);
 }
@@ -661,7 +679,11 @@ export async function enrollCandidate(
 ) {
   return db.transaction(async (transaction) => {
     const [examination] = await transaction
-      .select({ id: examinations.id, endsAt: examinations.closesAt })
+      .select({
+        id: examinations.id,
+        endsAt: examinations.closesAt,
+        status: examinations.status,
+      })
       .from(examinations)
       .where(
         and(
@@ -673,7 +695,7 @@ export async function enrollCandidate(
       .limit(1);
 
     if (!examination) return { status: "not_found" as const };
-    if (examination.endsAt <= new Date())
+    if (examination.status === "COMPLETED" || examination.endsAt <= new Date())
       return { status: "completed" as const };
 
     const [candidate] = await transaction
@@ -723,7 +745,7 @@ export async function removeCandidateEnrollment(
       .limit(1);
 
     if (!examination) return { status: "not_found" as const };
-    if (examination.endsAt <= new Date())
+    if (examination.status === "COMPLETED" || examination.endsAt <= new Date())
       return { status: "completed" as const };
 
     const [existingAttempt] = await transaction
